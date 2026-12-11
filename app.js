@@ -6,6 +6,7 @@
 
 const STORAGE_KEY = 'shelfcode_github_config';
 const VIEW_STORAGE_KEY = 'shelfcode_active_view';
+const THEME_STORAGE_KEY = 'shelfcode_theme';
 const CACHE_PREFIX = 'shelfcode_cache::';
 const MANIFEST_FILE_PATH = 'data.json';
 const MANIFEST_SCHEMA_VERSION = 2;
@@ -108,11 +109,25 @@ function loadSavedView() {
   return 'all';
 }
 
+function loadSavedTheme() {
+  try {
+    const saved = localStorage.getItem(THEME_STORAGE_KEY);
+    if (saved === 'light' || saved === 'dark') {
+      return saved;
+    }
+  } catch {
+    // Ignore storage errors
+  }
+  const attr = document.documentElement.getAttribute('data-theme');
+  return attr === 'light' ? 'light' : 'dark';
+}
+
 /* ============================================================================
    Application State
    ============================================================================ */
 
 const state = {
+  theme: loadSavedTheme(),
   config: loadConfig(),
   manifest: createEmptyManifest(),
   manifestSha: null,
@@ -200,6 +215,7 @@ const dom = {
   workspaceTitle: document.getElementById('workspaceTitle'),
   syncStatusBadge: document.getElementById('syncStatusBadge'),
   refreshBtn: document.getElementById('refreshBtn'),
+  themeToggleBtn: document.getElementById('themeToggleBtn'),
   headerAddItemBtn: document.getElementById('headerAddItemBtn'),
 
   migrationBanner: document.getElementById('migrationBanner'),
@@ -4311,6 +4327,16 @@ function bindEvents() {
   dom.refreshBtn.addEventListener('click', () => loadLibrary({ force: true, silent: false }));
   dom.errorRetryBtn.addEventListener('click', () => loadLibrary({ force: true, silent: false }));
 
+  // Dark / Light Theme Switcher (UI chrome only — never touches Live Preview iframe)
+  if (dom.themeToggleBtn) {
+    dom.themeToggleBtn.addEventListener('click', toggleTheme);
+  }
+  window.addEventListener('storage', (e) => {
+    if (e.key === THEME_STORAGE_KEY && (e.newValue === 'light' || e.newValue === 'dark')) {
+      applyTheme(e.newValue, { persist: false });
+    }
+  });
+
   // One-Click Legacy Migration
   dom.migrateNowBtn.addEventListener('click', handleMigrateLegacyLibrary);
 
@@ -4513,7 +4539,33 @@ function bindEvents() {
   });
 }
 
+function applyTheme(theme, { persist = true } = {}) {
+  const nextTheme = theme === 'light' ? 'light' : 'dark';
+  state.theme = nextTheme;
+  document.documentElement.setAttribute('data-theme', nextTheme);
+
+  if (persist) {
+    try {
+      localStorage.setItem(THEME_STORAGE_KEY, nextTheme);
+    } catch {
+      // Ignore storage quota / privacy errors
+    }
+  }
+
+  if (dom.themeToggleBtn) {
+    const label = nextTheme === 'light' ? 'Switch to Dark Mode' : 'Switch to Light Mode';
+    dom.themeToggleBtn.setAttribute('aria-label', label);
+    dom.themeToggleBtn.setAttribute('title', label);
+    dom.themeToggleBtn.setAttribute('aria-pressed', String(nextTheme === 'light'));
+  }
+}
+
+function toggleTheme() {
+  applyTheme(state.theme === 'light' ? 'dark' : 'light');
+}
+
 function init() {
+  applyTheme(state.theme, { persist: false });
   bindEvents();
   renderAll();
   if (hasRepoConfig()) {
