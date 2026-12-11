@@ -1,0 +1,923 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>ShelfCode — GitHub Sections &amp; Pages Code Library CMS</title>
+    <meta
+      name="description"
+      content="A zero-dependency GitHub-based Sections &amp; Pages code library and CMS for storing, searching, previewing, and managing reusable HTML, CSS, JavaScript, and template files."
+    />
+    <meta property="og:title" content="ShelfCode — GitHub Sections &amp; Pages Code Library CMS" />
+    <meta
+      property="og:description"
+      content="A zero-dependency GitHub-based Sections &amp; Pages code library and CMS for storing, searching, previewing, and managing reusable HTML, CSS, JavaScript, and template files."
+    />
+    <meta property="og:type" content="website" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400;0,9..40,500;0,9..40,600;1,9..40,400&family=JetBrains+Mono:wght@400;500&family=Plus+Jakarta+Sans:wght@600;700&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="./style.css" />
+  </head>
+  <body>
+    <!-- Top progress bar for active GitHub API calls -->
+    <div id="syncProgressBar" class="sync-progress" aria-hidden="true"></div>
+
+    <div class="app-shell">
+      <!-- Mobile sidebar backdrop -->
+      <div id="sidebarBackdrop" class="sidebar-backdrop" hidden></div>
+
+      <!-- Left Workspace Sidebar -->
+      <aside id="sidebar" class="sidebar" aria-label="Workspace navigation">
+        <div class="sidebar-brand">
+          <a href="#top" class="brand-wordmark" id="brandResetLink">ShelfCode</a>
+          <button
+            type="button"
+            class="icon-btn mobile-only"
+            id="closeSidebarBtn"
+            aria-label="Close navigation menu"
+          >
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <line x1="18" y1="6" x2="6" y2="18"></line>
+              <line x1="6" y1="6" x2="18" y2="18"></line>
+            </svg>
+          </button>
+        </div>
+
+        <nav class="sidebar-nav" aria-label="Library views">
+          <button type="button" class="nav-item is-active" id="navAllItemsBtn" data-view-filter="all">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="3" y="3" width="7" height="7"></rect>
+              <rect x="14" y="3" width="7" height="7"></rect>
+              <rect x="14" y="14" width="7" height="7"></rect>
+              <rect x="3" y="14" width="7" height="7"></rect>
+            </svg>
+            <span>All Items</span>
+            <span class="nav-count tabular-nums" id="countAllItems">0</span>
+          </button>
+
+          <button type="button" class="nav-item" id="navSectionsBtn" data-view-filter="section">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="3" y="4" width="18" height="6" rx="1"></rect>
+              <rect x="3" y="14" width="18" height="6" rx="1"></rect>
+            </svg>
+            <span>Sections</span>
+            <span class="nav-count tabular-nums" id="countSections">0</span>
+          </button>
+
+          <button type="button" class="nav-item" id="navPagesBtn" data-view-filter="page">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
+              <polyline points="14 2 14 8 20 8"></polyline>
+              <line x1="16" y1="13" x2="8" y2="13"></line>
+              <line x1="16" y1="17" x2="8" y2="17"></line>
+            </svg>
+            <span>Pages</span>
+            <span class="nav-count tabular-nums" id="countPages">0</span>
+          </button>
+
+          <div class="sidebar-nav-spacer"></div>
+
+          <button type="button" class="nav-item" id="navAddItemBtn">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <line x1="12" y1="5" x2="12" y2="19"></line>
+              <line x1="5" y1="12" x2="19" y2="12"></line>
+            </svg>
+            <span>New Item</span>
+          </button>
+
+          <button type="button" class="nav-item" id="navSettingsBtn">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="3"></circle>
+              <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l-.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+            </svg>
+            <span>GitHub Settings</span>
+          </button>
+        </nav>
+
+        <div class="sidebar-divider"></div>
+
+        <!-- Tag Directory -->
+        <div class="sidebar-section">
+          <div class="sidebar-section-header">
+            <h2 class="sidebar-heading">Tags</h2>
+            <button type="button" class="text-btn" id="clearTagFilterBtn" hidden>Reset</button>
+          </div>
+          <div id="sidebarTagList" class="sidebar-tag-list" role="group" aria-label="Filter by tag">
+            <p class="sidebar-empty-hint">Tags from your saved items will appear here.</p>
+          </div>
+        </div>
+
+        <!-- Repository Connection Footer -->
+        <div class="sidebar-footer">
+          <div class="repo-card">
+            <div class="repo-card-label">Repository</div>
+            <div class="repo-card-name" id="sidebarRepoName">Not configured</div>
+            <div class="repo-card-meta" id="sidebarRepoMeta">Connect a GitHub repo to sync</div>
+            <button type="button" class="btn btn-secondary btn-sm btn-full" id="sidebarConfigBtn">
+              Configure Connection
+            </button>
+          </div>
+        </div>
+      </aside>
+
+      <!-- Main Workspace -->
+      <div class="main-column" id="top">
+        <header class="topbar">
+          <div class="topbar-left">
+            <button
+              type="button"
+              class="icon-btn mobile-only"
+              id="openSidebarBtn"
+              aria-label="Open navigation menu"
+            >
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <line x1="3" y1="12" x2="21" y2="12"></line>
+                <line x1="3" y1="6" x2="21" y2="6"></line>
+                <line x1="3" y1="18" x2="21" y2="18"></line>
+              </svg>
+            </button>
+            <div class="breadcrumb" aria-label="Current view">
+              <span class="breadcrumb-root">Library</span>
+              <span class="breadcrumb-sep" aria-hidden="true">/</span>
+              <span class="breadcrumb-current" id="topbarContextLabel">All Items</span>
+            </div>
+          </div>
+
+          <div class="topbar-actions">
+            <span id="syncStatusBadge" class="sync-status" aria-live="polite" hidden></span>
+
+            <button
+              type="button"
+              class="btn btn-ghost"
+              id="refreshBtn"
+              title="Force fresh sync from GitHub (bypasses local cache)"
+            >
+              <svg class="refresh-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polyline points="23 4 23 10 17 10"></polyline>
+                <polyline points="1 20 1 14 7 14"></polyline>
+                <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path>
+              </svg>
+              <span>Sync</span>
+            </button>
+
+            <button type="button" class="btn btn-primary" id="headerAddItemBtn">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <line x1="12" y1="5" x2="12" y2="19"></line>
+                <line x1="5" y1="12" x2="19" y2="12"></line>
+              </svg>
+              <span>Add Item</span>
+            </button>
+          </div>
+        </header>
+
+        <main class="workspace-content">
+          <!-- Legacy Single-File Upgrade Banner -->
+          <div id="migrationBanner" class="inline-alert inline-alert-upgrade" role="region" aria-label="Library schema upgrade" hidden>
+            <div class="inline-alert-content">
+              <strong>Upgrade available: Split data.json into faster Sections &amp; Pages indexes</strong>
+              <p id="migrationBannerDesc">
+                Your repository currently uses the legacy single-file <code>data.json</code>. Migrate to a lightweight v2 manifest with separate <code>sections/index.json</code> and <code>pages/index.json</code> files for lazy loading and instant caching.
+              </p>
+            </div>
+            <div class="inline-alert-actions">
+              <button type="button" class="btn btn-primary btn-sm" id="migrateNowBtn">
+                <span class="btn-spinner" aria-hidden="true" hidden></span>
+                <span class="btn-label" id="migrateNowBtnLabel">Migrate Now</span>
+              </button>
+            </div>
+          </div>
+          <!-- Workspace Header & Search / Filter Controls -->
+          <section class="toolbar-section" aria-label="Search and filter items">
+            <div class="toolbar-heading-row">
+              <div>
+                <h1 class="page-title" id="workspaceTitle">Code Library</h1>
+                <p class="page-subtitle" id="librarySummaryText">
+                  Organize reusable UI sections and full-page layouts into structured GitHub folders with on-demand loading.
+                </p>
+              </div>
+              <div class="toolbar-stats tabular-nums" id="resultsCountText">0 items</div>
+            </div>
+
+            <div class="controls-bar">
+              <div class="search-field">
+                <svg class="search-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <circle cx="11" cy="11" r="8"></circle>
+                  <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+                </svg>
+                <input
+                  type="search"
+                  id="searchInput"
+                  class="search-input"
+                  placeholder="Search by title..."
+                  autocomplete="off"
+                  aria-label="Search by title"
+                />
+                <button
+                  type="button"
+                  id="clearSearchBtn"
+                  class="search-clear-btn"
+                  aria-label="Clear search"
+                  hidden
+                >
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <line x1="18" y1="6" x2="6" y2="18"></line>
+                    <line x1="6" y1="6" x2="18" y2="18"></line>
+                  </svg>
+                </button>
+              </div>
+
+              <div class="filter-select-wrap">
+                <label for="categoryFilterSelect" class="sr-only">Filter by Category</label>
+                <select id="categoryFilterSelect" class="select-input" aria-label="Filter by Category">
+                  <option value="all">All Categories</option>
+                </select>
+              </div>
+
+              <div class="sort-control">
+                <label for="sortSelect" class="sr-only">Sort items</label>
+                <select id="sortSelect" class="select-input" aria-label="Sort items">
+                  <option value="newest">Newest first</option>
+                  <option value="oldest">Oldest first</option>
+                  <option value="title">Title (A–Z)</option>
+                </select>
+              </div>
+            </div>
+
+            <!-- Interactive Horizontal Tag Filter Bar -->
+            <div id="tagFilterBar" class="tag-filter-bar" role="group" aria-label="Quick tag filters" hidden></div>
+          </section>
+
+          <!-- Error Alert Banner (shown on API errors) -->
+          <div id="errorBanner" class="inline-alert inline-alert-error" role="alert" hidden>
+            <div class="inline-alert-content">
+              <strong id="errorBannerTitle">Unable to reach GitHub</strong>
+              <p id="errorBannerMessage"></p>
+            </div>
+            <div class="inline-alert-actions">
+              <button type="button" class="btn btn-secondary btn-sm" id="errorRetryBtn">Retry</button>
+              <button type="button" class="btn btn-ghost btn-sm" id="errorSettingsBtn">Settings</button>
+            </div>
+          </div>
+
+          <!-- Setup Onboarding State (when no GitHub repo is configured) -->
+          <section id="setupState" class="empty-state-panel" hidden>
+            <div class="empty-state-inner">
+              <div class="empty-state-icon" aria-hidden="true">
+                <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M9 19c-5 1.5-5-2.5-7-3m14 6v-3.87a3.37 3.37 0 0 0-.94-2.61c3.14-.35 6.44-1.54 6.44-7A5.44 5.44 0 0 0 20 4.77 5.07 5.07 0 0 0 19.91 1S18.73.65 16 2.48a13.38 13.38 0 0 0-7 0C6.27.65 5.09 1 5.09 1A5.07 5.07 0 0 0 5 4.77a5.44 5.44 0 0 0-1.5 3.78c0 5.42 3.3 6.61 6.44 7A3.37 3.37 0 0 0 9 18.13V22"></path>
+                </svg>
+              </div>
+              <h2 class="empty-state-title">Connect your GitHub repository</h2>
+              <p class="empty-state-desc">
+                ShelfCode stores lightweight metadata in <code>data.json</code> and organizes every code file and preview screenshot under <code>sections/&lt;category&gt;/&lt;slug&gt;/</code> and <code>pages/&lt;category&gt;/&lt;slug&gt;/</code>.
+              </p>
+
+              <ol class="setup-steps">
+                <li>
+                  <span class="step-num tabular-nums">01</span>
+                  <div>
+                    <strong>Pick or create a repository</strong>
+                    <p>Use any existing or brand-new public or private GitHub repository.</p>
+                  </div>
+                </li>
+                <li>
+                  <span class="step-num tabular-nums">02</span>
+                  <div>
+                    <strong>Create a Fine-Grained Personal Access Token</strong>
+                    <p>Grant <strong>Contents: Read and write</strong> permission to that repository so ShelfCode can commit folders and <code>data.json</code>.</p>
+                  </div>
+                </li>
+                <li>
+                  <span class="step-num tabular-nums">03</span>
+                  <div>
+                    <strong>Save connection settings</strong>
+                    <p>Enter your username, repository name, branch, and token in Settings to start publishing sections and pages.</p>
+                  </div>
+                </li>
+              </ol>
+
+              <div class="empty-state-actions">
+                <button type="button" class="btn btn-primary" id="setupOpenSettingsBtn">
+                  Open GitHub Settings
+                </button>
+              </div>
+            </div>
+          </section>
+
+          <!-- Empty Library State (connected, but 0 items or 0 filter matches) -->
+          <section id="emptyLibraryState" class="empty-state-panel" hidden>
+            <div class="empty-state-inner">
+              <div class="empty-state-icon" aria-hidden="true">
+                <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+                  <polyline points="16 18 22 12 16 6"></polyline>
+                  <polyline points="8 6 2 12 8 18"></polyline>
+                </svg>
+              </div>
+              <h2 class="empty-state-title" id="emptyStateTitle">Your code library is empty</h2>
+              <p class="empty-state-desc" id="emptyStateDesc">
+                Add your first reusable section or page to create its folder and commit metadata to <code>data.json</code>.
+              </p>
+              <div class="empty-state-actions">
+                <button type="button" class="btn btn-primary" id="emptyPrimaryActionBtn">
+                  Add First Item
+                </button>
+                <button type="button" class="btn btn-secondary" id="emptyResetFiltersBtn" hidden>
+                  Clear Filters
+                </button>
+              </div>
+            </div>
+          </section>
+
+          <!-- Loading Skeleton Grid -->
+          <section id="loadingGrid" class="cards-grid" aria-label="Loading items" hidden>
+            <div class="skeleton-card">
+              <div class="skeleton-thumb"></div>
+              <div class="skeleton-body">
+                <div class="skeleton-line short"></div>
+                <div class="skeleton-line title"></div>
+                <div class="skeleton-line medium"></div>
+              </div>
+            </div>
+            <div class="skeleton-card">
+              <div class="skeleton-thumb"></div>
+              <div class="skeleton-body">
+                <div class="skeleton-line short"></div>
+                <div class="skeleton-line title"></div>
+                <div class="skeleton-line medium"></div>
+              </div>
+            </div>
+            <div class="skeleton-card">
+              <div class="skeleton-thumb"></div>
+              <div class="skeleton-body">
+                <div class="skeleton-line short"></div>
+                <div class="skeleton-line title"></div>
+                <div class="skeleton-line medium"></div>
+              </div>
+            </div>
+          </section>
+
+          <!-- Items Card Grid -->
+          <section id="sectionsGrid" class="cards-grid" aria-label="Saved code items"></section>
+        </main>
+      </div>
+    </div>
+
+    <!-- =================================================================== -->
+    <!-- MODAL 1: GitHub Connection Settings                                 -->
+    <!-- =================================================================== -->
+    <div
+      id="settingsModal"
+      class="modal-overlay"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="settingsModalTitle"
+      hidden
+    >
+      <div class="modal-dialog modal-md">
+        <div class="modal-header">
+          <div>
+            <h2 id="settingsModalTitle" class="modal-title">GitHub Connection Settings</h2>
+            <p class="modal-subtitle">Stored locally in your browser via localStorage. Never sent anywhere except GitHub.</p>
+          </div>
+          <button type="button" class="icon-btn" data-close-modal="settingsModal" aria-label="Close settings">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <line x1="18" y1="6" x2="6" y2="18"></line>
+              <line x1="6" y1="6" x2="18" y2="18"></line>
+            </svg>
+          </button>
+        </div>
+
+        <form id="settingsForm" class="modal-body" novalidate>
+          <div class="form-grid-2">
+            <div class="form-field">
+              <label for="ghOwner" class="form-label">GitHub Username or Org <span class="req">*</span></label>
+              <input
+                type="text"
+                id="ghOwner"
+                name="owner"
+                class="text-input"
+                placeholder="e.g. octocat"
+                autocomplete="username"
+                required
+              />
+            </div>
+
+            <div class="form-field">
+              <label for="ghRepo" class="form-label">Repository Name <span class="req">*</span></label>
+              <input
+                type="text"
+                id="ghRepo"
+                name="repo"
+                class="text-input"
+                placeholder="e.g. code-library"
+                required
+              />
+            </div>
+          </div>
+
+          <div class="form-field">
+            <label for="ghBranch" class="form-label">Branch</label>
+            <input
+              type="text"
+              id="ghBranch"
+              name="branch"
+              class="text-input"
+              placeholder="main"
+              value="main"
+            />
+            <p class="field-help">Defaults to <code>main</code> if left blank.</p>
+          </div>
+
+          <div class="form-field">
+            <label for="ghToken" class="form-label">Fine-Grained Personal Access Token (PAT)</label>
+            <div class="password-input-wrap">
+              <input
+                type="password"
+                id="ghToken"
+                name="token"
+                class="text-input mono-input"
+                placeholder="github_pat_..."
+                autocomplete="off"
+                spellcheck="false"
+              />
+              <button
+                type="button"
+                id="toggleTokenVisibilityBtn"
+                class="input-inline-btn"
+                aria-label="Show token"
+              >
+                Show
+              </button>
+            </div>
+            <p class="field-help">
+              Required for creating, editing, deleting, or reading private repositories. Grant <strong>Contents: Read and write</strong> scope for the target repository.
+            </p>
+          </div>
+
+          <div id="connectionTestResult" class="connection-result" hidden></div>
+
+          <div class="modal-footer modal-footer-split">
+            <div class="footer-left-group">
+              <button type="button" class="btn btn-ghost" id="testConnectionBtn">
+                <span class="btn-label">Test Connection</span>
+              </button>
+              <button type="button" class="btn btn-danger-ghost" id="clearSettingsBtn">
+                Clear Saved
+              </button>
+            </div>
+            <div class="footer-right-group">
+              <button type="button" class="btn btn-secondary" data-close-modal="settingsModal">Cancel</button>
+              <button type="submit" class="btn btn-primary" id="saveSettingsBtn">Save Settings</button>
+            </div>
+          </div>
+        </form>
+      </div>
+    </div>
+
+    <!-- =================================================================== -->
+    <!-- MODAL 2: Add / Edit Item Form (Sections & Pages)                    -->
+    <!-- =================================================================== -->
+    <div
+      id="sectionFormModal"
+      class="modal-overlay"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="sectionFormModalTitle"
+      hidden
+    >
+      <div class="modal-dialog modal-xl">
+        <div class="modal-header">
+          <div>
+            <h2 id="sectionFormModalTitle" class="modal-title">Add Code Item</h2>
+            <p class="modal-subtitle" id="sectionFormModalSubtitle">
+              Saves individual code files into a structured GitHub folder and updates <code>data.json</code>.
+            </p>
+          </div>
+          <button type="button" class="icon-btn" data-close-modal="sectionFormModal" aria-label="Close form">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <line x1="18" y1="6" x2="6" y2="18"></line>
+              <line x1="6" y1="6" x2="18" y2="18"></line>
+            </svg>
+          </button>
+        </div>
+
+        <form id="sectionForm" class="modal-body modal-body-scroll" novalidate>
+          <input type="hidden" id="editingSectionId" value="" />
+
+          <!-- Item Type Segmented Toggle + Live Path Preview -->
+          <div class="type-switch-bar">
+            <div class="form-field">
+              <span class="form-label" id="itemTypeLabel">Item Type</span>
+              <div class="segmented-control" role="group" aria-labelledby="itemTypeLabel">
+                <button
+                  type="button"
+                  class="segmented-btn is-active"
+                  id="typeToggleSection"
+                  data-item-type="section"
+                  aria-pressed="true"
+                >
+                  Section
+                </button>
+                <button
+                  type="button"
+                  class="segmented-btn"
+                  id="typeTogglePage"
+                  data-item-type="page"
+                  aria-pressed="false"
+                >
+                  Page
+                </button>
+              </div>
+            </div>
+
+            <div class="folder-path-preview" aria-live="polite">
+              <span class="folder-path-label">Target GitHub Folder</span>
+              <code id="targetFolderPreview" class="folder-path-code">sections/uncategorized/your-item/</code>
+            </div>
+          </div>
+
+          <div class="form-grid-3">
+            <div class="form-field">
+              <label for="sectionTitle" class="form-label">Title <span class="req">*</span></label>
+              <input
+                type="text"
+                id="sectionTitle"
+                class="text-input"
+                placeholder="e.g. Dark SaaS Hero Banner"
+                required
+              />
+            </div>
+
+            <div class="form-field">
+              <label for="sectionCategory" class="form-label">Category (Optional)</label>
+              <select id="sectionCategory" class="select-input select-input-form"></select>
+
+              <!-- Inline Custom Category Creator -->
+              <div id="customCategoryBox" class="custom-category-box" hidden>
+                <input
+                  type="text"
+                  id="customCategoryInput"
+                  class="text-input text-input-sm"
+                  placeholder="New category name..."
+                  autocomplete="off"
+                />
+                <button type="button" class="btn btn-primary btn-sm" id="addCustomCategoryBtn">Add</button>
+                <button type="button" class="btn btn-ghost btn-sm" id="cancelCustomCategoryBtn">Cancel</button>
+              </div>
+            </div>
+
+            <div class="form-field">
+              <label for="sectionTags" class="form-label">Tags</label>
+              <input
+                type="text"
+                id="sectionTags"
+                class="text-input"
+                placeholder="hero, dark, responsive"
+              />
+            </div>
+          </div>
+
+          <!-- Optional Preview Image Upload -->
+          <div class="form-field">
+            <label for="sectionImageInput" class="form-label">Preview Image (Optional)</label>
+            <div class="image-upload-row">
+              <label for="sectionImageInput" class="upload-dropzone" id="imageDropzone">
+                <input
+                  type="file"
+                  id="sectionImageInput"
+                  accept="image/png,image/jpeg,image/webp,image/gif,image/svg+xml"
+                  class="sr-only"
+                />
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <rect x="3" y="3" width="18" height="18" rx="2" ry="2"></rect>
+                  <circle cx="8.5" cy="8.5" r="1.5"></circle>
+                  <polyline points="21 15 16 10 5 21"></polyline>
+                </svg>
+                <span id="uploadDropzoneLabel">Choose or drop a preview image (saved as <code>preview.&lt;ext&gt;</code> in item folder)</span>
+              </label>
+
+              <div id="imagePreviewBox" class="image-preview-box" hidden>
+                <img id="imagePreviewImg" src="" alt="Selected preview" referrerpolicy="no-referrer" />
+                <div class="image-preview-meta">
+                  <span id="imagePreviewName" class="image-preview-name"></span>
+                  <button type="button" class="text-btn text-danger" id="removeImageBtn">Remove</button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Loading Indicator when fetching on-demand files for Edit -->
+          <div id="editCodeLoadingNotice" class="edit-loading-notice" hidden>
+            <span class="inline-spinner" aria-hidden="true"></span>
+            <span>Loading code files from GitHub...</span>
+          </div>
+
+          <!-- 4 Code Textareas -->
+          <div class="code-editors-grid">
+            <div class="form-field">
+              <div class="code-field-header">
+                <label for="sectionHtml" class="form-label">HTML Code <span class="file-hint">index.html</span></label>
+                <span class="code-metric tabular-nums" data-counter-for="sectionHtml">0 lines</span>
+              </div>
+              <textarea
+                id="sectionHtml"
+                class="code-textarea"
+                rows="8"
+                spellcheck="false"
+                placeholder="<section class=&quot;hero&quot;>...</section>"
+              ></textarea>
+            </div>
+
+            <div class="form-field">
+              <div class="code-field-header">
+                <label for="sectionCss" class="form-label">CSS Code <span class="file-hint">style.css</span></label>
+                <span class="code-metric tabular-nums" data-counter-for="sectionCss">0 lines</span>
+              </div>
+              <textarea
+                id="sectionCss"
+                class="code-textarea"
+                rows="8"
+                spellcheck="false"
+                placeholder=".hero { display: grid; gap: 2rem; }"
+              ></textarea>
+            </div>
+
+            <div class="form-field">
+              <div class="code-field-header">
+                <label for="sectionJs" class="form-label">JavaScript Code <span class="file-hint">script.js</span></label>
+                <span class="code-metric tabular-nums" data-counter-for="sectionJs">0 lines</span>
+              </div>
+              <textarea
+                id="sectionJs"
+                class="code-textarea"
+                rows="8"
+                spellcheck="false"
+                placeholder="document.querySelector('.toggle')?.addEventListener('click', ...);"
+              ></textarea>
+            </div>
+
+            <div class="form-field">
+              <div class="code-field-header">
+                <label for="sectionOther" class="form-label">Other Code / Notes <span class="file-hint">notes.txt</span></label>
+                <span class="code-metric tabular-nums" data-counter-for="sectionOther">0 lines</span>
+              </div>
+              <textarea
+                id="sectionOther"
+                class="code-textarea"
+                rows="8"
+                spellcheck="false"
+                placeholder="JSON config, PHP snippet, Blogger XML, or usage notes..."
+              ></textarea>
+            </div>
+          </div>
+
+          <div class="modal-footer">
+            <button type="button" class="btn btn-secondary" data-close-modal="sectionFormModal">Cancel</button>
+            <button type="submit" class="btn btn-primary" id="submitSectionBtn">
+              <span class="btn-spinner" aria-hidden="true" hidden></span>
+              <span class="btn-label" id="submitSectionBtnLabel">Save &amp; Push to GitHub</span>
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+
+    <!-- =================================================================== -->
+    <!-- MODAL 3: Item Detail & On-Demand Code Viewer                        -->
+    <!-- =================================================================== -->
+    <div
+      id="viewerModal"
+      class="modal-overlay"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="viewerTitle"
+      hidden
+    >
+      <div class="modal-dialog modal-xl viewer-dialog">
+        <div class="modal-header viewer-header">
+          <div class="viewer-header-info">
+            <div class="viewer-title-row">
+              <h2 id="viewerTitle" class="modal-title"></h2>
+              <span id="viewerTypeBadge" class="item-badge"></span>
+              <span id="viewerCategoryBadge" class="item-badge item-badge-category"></span>
+            </div>
+            <div id="viewerMeta" class="viewer-meta"></div>
+            <div class="viewer-folder-row">
+              <span class="viewer-folder-label">GitHub path:</span>
+              <code id="viewerFolderPath" class="viewer-folder-code"></code>
+            </div>
+          </div>
+          <div class="viewer-header-actions">
+            <button type="button" class="btn btn-secondary btn-sm" id="viewerEditBtn">Edit</button>
+            <button type="button" class="btn btn-danger-ghost btn-sm" id="viewerDeleteBtn">Delete</button>
+            <button type="button" class="icon-btn" data-close-modal="viewerModal" aria-label="Close code viewer">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <line x1="18" y1="6" x2="6" y2="18"></line>
+                <line x1="6" y1="6" x2="18" y2="18"></line>
+              </svg>
+            </button>
+          </div>
+        </div>
+
+        <div class="viewer-body">
+          <!-- Optional uploaded preview image banner -->
+          <div id="viewerImageWrap" class="viewer-image-wrap" hidden>
+            <img id="viewerImage" src="" alt="" referrerpolicy="no-referrer" />
+          </div>
+
+          <!-- Code & Live Preview Tabs -->
+          <div class="viewer-tabs-bar">
+            <div class="tabs-list" role="tablist" aria-label="Code files">
+              <button type="button" class="tab-btn is-active" role="tab" aria-selected="true" data-viewer-tab="html">
+                HTML
+              </button>
+              <button type="button" class="tab-btn" role="tab" aria-selected="false" data-viewer-tab="css">
+                CSS
+              </button>
+              <button type="button" class="tab-btn" role="tab" aria-selected="false" data-viewer-tab="js">
+                JS
+              </button>
+              <button type="button" class="tab-btn" role="tab" aria-selected="false" data-viewer-tab="other">
+                Others
+              </button>
+              <button type="button" class="tab-btn" role="tab" aria-selected="false" data-viewer-tab="preview">
+                Live Preview
+              </button>
+            </div>
+
+            <div class="viewer-tab-tools">
+              <span id="viewerCodeInfo" class="code-metric tabular-nums"></span>
+              <button type="button" class="btn btn-secondary btn-sm" id="copyCodeBtn">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
+                  <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
+                </svg>
+                <span id="copyCodeBtnLabel">Copy Code</span>
+              </button>
+            </div>
+          </div>
+
+          <!-- On-demand Loading Overlay inside Viewer -->
+          <div id="viewerLoadingState" class="viewer-loading-state" hidden>
+            <span class="inline-spinner" aria-hidden="true"></span>
+            <span>Fetching code files from GitHub...</span>
+          </div>
+
+          <!-- Code Output Surface -->
+          <div id="viewerCodeSurface" class="code-viewer-surface">
+            <div id="viewerCodeEmpty" class="code-empty-message" hidden>
+              No code saved in this file.
+            </div>
+            <div id="viewerCodeFrame" class="code-frame">
+              <div id="viewerLineNumbers" class="line-numbers tabular-nums" aria-hidden="true"></div>
+              <pre class="code-pre"><code id="viewerCodeContent"></code></pre>
+            </div>
+          </div>
+
+          <!-- Smart Universal Live Preview Surface -->
+          <div id="viewerPreviewSurface" class="preview-surface" hidden>
+            <div class="preview-toolbar">
+              <div class="preview-viewport-group" role="group" aria-label="Preview viewport width">
+                <button
+                  type="button"
+                  class="preview-vp-btn is-active"
+                  data-preview-viewport="desktop"
+                  aria-pressed="true"
+                >
+                  Desktop (100%)
+                </button>
+                <button
+                  type="button"
+                  class="preview-vp-btn"
+                  data-preview-viewport="tablet"
+                  aria-pressed="false"
+                >
+                  Tablet (768px)
+                </button>
+                <button
+                  type="button"
+                  class="preview-vp-btn"
+                  data-preview-viewport="mobile"
+                  aria-pressed="false"
+                >
+                  Mobile (390px)
+                </button>
+              </div>
+
+              <div class="preview-toolbar-actions">
+                <button type="button" class="btn btn-secondary btn-sm" id="previewReloadBtn">
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <polyline points="23 4 23 10 17 10"></polyline>
+                    <polyline points="1 20 1 14 7 14"></polyline>
+                    <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path>
+                  </svg>
+                  <span>Reload Preview</span>
+                </button>
+
+                <a
+                  id="previewOpenTabBtn"
+                  class="btn btn-secondary btn-sm"
+                  href="#"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path>
+                    <polyline points="15 3 21 3 21 9"></polyline>
+                    <line x1="10" y1="14" x2="21" y2="3"></line>
+                  </svg>
+                  <span>Open in New Tab</span>
+                </a>
+              </div>
+            </div>
+
+            <!-- Runtime JS Error Bar (populated via postMessage from preview iframe) -->
+            <div id="previewErrorBar" class="preview-error-bar" role="alert" hidden>
+              <div class="preview-error-text-wrap">
+                <strong>Runtime error:</strong>
+                <span id="previewErrorText"></span>
+              </div>
+              <button
+                type="button"
+                class="preview-error-dismiss"
+                id="dismissPreviewErrorBtn"
+                aria-label="Dismiss preview error"
+              >
+                Dismiss
+              </button>
+            </div>
+
+            <!-- Brief Loading State Inside Preview Area -->
+            <div id="viewerPreviewLoading" class="viewer-loading-state" hidden>
+              <span class="inline-spinner" aria-hidden="true"></span>
+              <span>Loading files for Live Preview...</span>
+            </div>
+
+            <!-- Empty Preview Notice -->
+            <div id="viewerPreviewEmpty" class="code-empty-message" hidden>
+              No HTML, CSS, or JavaScript files available to preview.
+            </div>
+
+            <!-- Responsive Preview Stage -->
+            <div id="previewStage" class="preview-stage">
+              <div id="previewFrameShell" class="preview-frame-shell is-desktop">
+                <iframe
+                  id="viewerPreviewIframe"
+                  class="preview-iframe"
+                  title="Live HTML, CSS, and JS preview"
+                  sandbox="allow-scripts allow-forms allow-modals allow-popups allow-same-origin"
+                ></iframe>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- =================================================================== -->
+    <!-- MODAL 4: Delete Confirmation                                        -->
+    <!-- =================================================================== -->
+    <div
+      id="deleteModal"
+      class="modal-overlay"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="deleteModalTitle"
+      hidden
+    >
+      <div class="modal-dialog modal-sm">
+        <div class="modal-header">
+          <h2 id="deleteModalTitle" class="modal-title">Delete Item</h2>
+          <button type="button" class="icon-btn" data-close-modal="deleteModal" aria-label="Close confirmation">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <line x1="18" y1="6" x2="6" y2="18"></line>
+              <line x1="6" y1="6" x2="18" y2="18"></line>
+            </svg>
+          </button>
+        </div>
+        <div class="modal-body">
+          <p class="delete-confirm-text">
+            Are you sure you want to delete <strong id="deleteSectionName"></strong>? This will remove all files inside <code id="deleteFolderPath"></code> and update <code>data.json</code> on GitHub.
+          </p>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-secondary" data-close-modal="deleteModal">Cancel</button>
+          <button type="button" class="btn btn-danger" id="confirmDeleteBtn">
+            <span class="btn-spinner" aria-hidden="true" hidden></span>
+            <span class="btn-label">Delete from GitHub</span>
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Toast Notifications Stack -->
+    <div id="toastContainer" class="toast-container" aria-live="polite" aria-atomic="true"></div>
+
+    <script type="module" src="./app.js"></script>
+  </body>
+</html>

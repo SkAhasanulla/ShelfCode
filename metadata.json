@@ -1,0 +1,6 @@
+{
+  "name": "ShelfCode",
+  "description": "A zero-dependency GitHub-based code library and CMS for storing, searching, previewing, and managing reusable HTML, CSS, JavaScript, and template snippets.",
+  "requestFramePermissions": [],
+  "majorCapabilities": []
+}
