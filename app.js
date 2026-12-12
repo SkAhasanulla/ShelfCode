@@ -5,13 +5,22 @@
  */
 
 const STORAGE_KEY = 'shelfcode_github_config';
+const WORKSPACES_STORAGE_KEY = 'shelfcode_workspaces';
+const ACTIVE_WORKSPACE_STORAGE_KEY = 'shelfcode_active_workspace_id';
 const VIEW_STORAGE_KEY = 'shelfcode_active_view';
 const THEME_STORAGE_KEY = 'shelfcode_theme';
+const PAGE_SIZE_STORAGE_KEY = 'shelfcode_page_size';
+const VALID_PAGE_SIZES = [24, 48, 96];
+const DEFAULT_PAGE_SIZE = 48;
 const CACHE_PREFIX = 'shelfcode_cache::';
 const MANIFEST_FILE_PATH = 'data.json';
 const MANIFEST_SCHEMA_VERSION = 2;
 const GITHUB_API_BASE = 'https://api.github.com';
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024; // 10 MB
+const MAX_ZIP_BYTES = 25 * 1024 * 1024; // 25 MB (26214400 bytes)
+const REPO_SIZE_TARGET_KB = 1.5 * 1024 * 1024; // 1.5 GB soft target in KB (1572864)
+const REPO_SIZE_WARN_KB = 700 * 1024; // 700 MB in KB
+const REPO_SIZE_DANGER_KB = Math.round(1.2 * 1024 * 1024); // 1.2 GB in KB
 
 const IMAGE_DB_NAME = 'shelfcode_image_cache';
 const IMAGE_DB_VERSION = 1;
@@ -23,13 +32,52 @@ const TALL_ASPECT_THRESHOLD = 0.9;
 const PREVIEW_MIN_WIDTH = 320;
 const DEFAULT_UPLOAD_DROPZONE_TEXT =
   'Click, drop, or press Ctrl+V to attach a preview image (auto-compressed to preview.webp)';
+const DEFAULT_ZIP_DROPZONE_TEXT = 'Click or drag & drop a .zip archive here (max 25 MB)';
 
 const DEFAULT_CATEGORY = 'Uncategorized';
 const ADD_NEW_CATEGORY_VALUE = '__add_new__';
 
+const WORKSPACE_MODES = {
+  'code-both': {
+    key: 'code-both',
+    label: 'Sections & Pages',
+    badgeLabel: 'Code',
+    allowedTypes: ['section', 'page'],
+    defaultView: 'all',
+    addLabel: 'Add Item',
+    navAddLabel: 'New Item',
+  },
+  'code-sections': {
+    key: 'code-sections',
+    label: 'Sections Only',
+    badgeLabel: 'Sections',
+    allowedTypes: ['section'],
+    defaultView: 'section',
+    addLabel: 'Add Section',
+    navAddLabel: 'New Section',
+  },
+  'code-pages': {
+    key: 'code-pages',
+    label: 'Pages Only',
+    badgeLabel: 'Pages',
+    allowedTypes: ['page'],
+    defaultView: 'page',
+    addLabel: 'Add Page',
+    navAddLabel: 'New Page',
+  },
+  'zip-vault': {
+    key: 'zip-vault',
+    label: 'ZIP / Theme Vault',
+    badgeLabel: 'ZIP Vault',
+    allowedTypes: ['archive'],
+    defaultView: 'archive',
+    addLabel: 'Add Archive',
+    navAddLabel: 'New Archive',
+  },
+};
+
 /**
- * Extensible Type Registry — add future types (e.g., template -> templates/index.json)
- * by adding a single entry here.
+ * Extensible Type Registry — supports Sections, Pages, and ZIP Archives.
  */
 const INDEX_TYPES = {
   section: {
@@ -64,6 +112,21 @@ const INDEX_TYPES = {
       'Education / School',
       'Restaurant / Hotel',
       'Clinic / Healthcare',
+    ],
+  },
+  archive: {
+    key: 'archive',
+    label: 'Archive',
+    pluralLabel: 'Archives',
+    folderRoot: 'archives',
+    indexPath: 'archives/index.json',
+    defaultCategories: [
+      'WordPress Theme',
+      'WordPress Plugin',
+      'HTML Template',
+      'Blogger Theme',
+      'Script / Tool Pack',
+      'UI Kit / Assets',
     ],
   },
 };
@@ -133,13 +196,44 @@ function loadSavedTheme() {
   return attr === 'light' ? 'light' : 'dark';
 }
 
+function loadSavedPageSize() {
+  try {
+    const raw = Number(localStorage.getItem(PAGE_SIZE_STORAGE_KEY));
+    if (VALID_PAGE_SIZES.includes(raw)) {
+      return raw;
+    }
+  } catch {
+    // Ignore storage errors
+  }
+  return DEFAULT_PAGE_SIZE;
+}
+
+function savePageSize(size) {
+  const valid = VALID_PAGE_SIZES.includes(Number(size)) ? Number(size) : DEFAULT_PAGE_SIZE;
+  try {
+    localStorage.setItem(PAGE_SIZE_STORAGE_KEY, String(valid));
+  } catch {
+    // Ignore storage errors
+  }
+  return valid;
+}
+
 /* ============================================================================
    Application State
    ============================================================================ */
 
+const INITIAL_PAGE_SIZE = loadSavedPageSize();
+
 const state = {
   theme: loadSavedTheme(),
-  config: loadConfig(),
+  workspaces: [],
+  activeWorkspaceId: null,
+  workspaceSwitcherOpen: false,
+  editingWorkspaceId: null,
+  repoSizeKB: null,
+  repoSizeLoading: false,
+
+  config: { owner: '', repo: '', branch: 'main', token: '' },
   manifest: createEmptyManifest(),
   manifestSha: null,
   isLegacyManifest: false,
@@ -156,12 +250,14 @@ const state = {
   isSaving: false,
   syncStatus: 'idle', // 'idle' | 'cached' | 'syncing' | 'synced' | 'error'
 
-  // Filters & Navigation
-  activeView: loadSavedView(), // 'all' | 'section' | 'page'
+  // Filters, Sorting & Pagination
+  activeView: loadSavedView(), // 'all' | 'section' | 'page' | 'archive'
   activeCategory: 'all',
   searchQuery: '',
   activeTag: null,
   sortBy: 'newest',
+  pageSize: INITIAL_PAGE_SIZE,
+  visibleCount: INITIAL_PAGE_SIZE,
 
   // Viewer Modal & Live Preview
   viewingItemId: null,
@@ -173,6 +269,8 @@ const state = {
   viewerImageDimensions: '',
   viewerLoadedCode: null,
   isLoadingViewerCode: false,
+  viewerArchiveNotes: '',
+  isLoadingArchiveNotes: false,
   previewViewport: 'desktop', // 'desktop' | 'tablet' | 'mobile' | 'custom'
   previewCustomWidth: null,
   isResizingPreview: false,
@@ -180,8 +278,9 @@ const state = {
   currentPreviewId: null,
   previewRenderSeq: 0,
 
-  // Delete Modal
+  // Delete & Cache Confirmation Modals
   pendingDeleteId: null,
+  pendingCacheAction: null, // 'clear-cache' | 'wipe-all' | null
 
   // Add / Edit Form State
   formType: 'section',
@@ -193,7 +292,14 @@ const state = {
   existingImageUrl: '',
   existingImageFilename: '',
   removeExistingImage: false,
+  selectedZipFile: null,
+  existingZipFilename: '',
+  existingZipSize: 0,
+  existingZipPath: '',
   isLoadingEditCode: false,
+
+  // Archive Downloads In-Flight
+  downloadingItemIds: new Set(),
 
   // Session Caches
   codeCache: new Map(), // `${id}@${updatedAt}` -> { html, css, js, other }
@@ -214,27 +320,55 @@ const dom = {
   closeSidebarBtn: document.getElementById('closeSidebarBtn'),
   brandResetLink: document.getElementById('brandResetLink'),
 
+  // Sidebar Workspace Switcher
+  workspaceSwitcherWrap: document.getElementById('workspaceSwitcherWrap'),
+  workspaceSwitcherBtn: document.getElementById('workspaceSwitcherBtn'),
+  activeWorkspaceName: document.getElementById('activeWorkspaceName'),
+  activeWorkspaceModeBadge: document.getElementById('activeWorkspaceModeBadge'),
+  activeWorkspaceRepo: document.getElementById('activeWorkspaceRepo'),
+  workspaceSwitcherMenu: document.getElementById('workspaceSwitcherMenu'),
+  workspaceSwitcherList: document.getElementById('workspaceSwitcherList'),
+  openWorkspaceManagerFromMenuBtn: document.getElementById('openWorkspaceManagerFromMenuBtn'),
+
   navAllItemsBtn: document.getElementById('navAllItemsBtn'),
+  navAllItemsLabel: document.getElementById('navAllItemsLabel'),
   navSectionsBtn: document.getElementById('navSectionsBtn'),
+  navSectionsLabel: document.getElementById('navSectionsLabel'),
   navPagesBtn: document.getElementById('navPagesBtn'),
+  navPagesLabel: document.getElementById('navPagesLabel'),
+  navArchivesBtn: document.getElementById('navArchivesBtn'),
+  navArchivesLabel: document.getElementById('navArchivesLabel'),
   countAllItems: document.getElementById('countAllItems'),
   countSections: document.getElementById('countSections'),
   countPages: document.getElementById('countPages'),
+  countArchives: document.getElementById('countArchives'),
   navAddItemBtn: document.getElementById('navAddItemBtn'),
+  navAddItemLabel: document.getElementById('navAddItemLabel'),
   navSettingsBtn: document.getElementById('navSettingsBtn'),
 
   sidebarTagList: document.getElementById('sidebarTagList'),
   clearTagFilterBtn: document.getElementById('clearTagFilterBtn'),
+
+  // Live Repository Storage Meter
+  repoStorageCard: document.getElementById('repoStorageCard'),
+  repoStorageText: document.getElementById('repoStorageText'),
+  repoStorageBarTrack: document.getElementById('repoStorageBarTrack'),
+  repoStorageBarFill: document.getElementById('repoStorageBarFill'),
+  repoStorageHint: document.getElementById('repoStorageHint'),
+
   sidebarRepoName: document.getElementById('sidebarRepoName'),
   sidebarRepoMeta: document.getElementById('sidebarRepoMeta'),
   sidebarConfigBtn: document.getElementById('sidebarConfigBtn'),
 
+  topbarWorkspaceRoot: document.getElementById('topbarWorkspaceRoot'),
   topbarContextLabel: document.getElementById('topbarContextLabel'),
   workspaceTitle: document.getElementById('workspaceTitle'),
+  librarySummaryText: document.getElementById('librarySummaryText'),
   syncStatusBadge: document.getElementById('syncStatusBadge'),
   refreshBtn: document.getElementById('refreshBtn'),
   themeToggleBtn: document.getElementById('themeToggleBtn'),
   headerAddItemBtn: document.getElementById('headerAddItemBtn'),
+  headerAddItemLabel: document.getElementById('headerAddItemLabel'),
 
   migrationBanner: document.getElementById('migrationBanner'),
   migrationBannerDesc: document.getElementById('migrationBannerDesc'),
@@ -246,6 +380,7 @@ const dom = {
   clearSearchBtn: document.getElementById('clearSearchBtn'),
   categoryFilterSelect: document.getElementById('categoryFilterSelect'),
   sortSelect: document.getElementById('sortSelect'),
+  pageSizeSelect: document.getElementById('pageSizeSelect'),
   tagFilterBar: document.getElementById('tagFilterBar'),
 
   errorBanner: document.getElementById('errorBanner'),
@@ -256,6 +391,7 @@ const dom = {
 
   setupState: document.getElementById('setupState'),
   setupOpenSettingsBtn: document.getElementById('setupOpenSettingsBtn'),
+  setupImportBackupBtn: document.getElementById('setupImportBackupBtn'),
 
   emptyLibraryState: document.getElementById('emptyLibraryState'),
   emptyStateTitle: document.getElementById('emptyStateTitle'),
@@ -265,18 +401,43 @@ const dom = {
 
   loadingGrid: document.getElementById('loadingGrid'),
   sectionsGrid: document.getElementById('sectionsGrid'),
+  paginationFooter: document.getElementById('paginationFooter'),
+  paginationCounterText: document.getElementById('paginationCounterText'),
+  loadMoreBtn: document.getElementById('loadMoreBtn'),
 
-  // Settings Modal
+  // Workspace Manager Modal (Settings + Browser Cache)
   settingsModal: document.getElementById('settingsModal'),
+  wmNewWorkspaceBtn: document.getElementById('wmNewWorkspaceBtn'),
+  workspaceManagerList: document.getElementById('workspaceManagerList'),
+  exportIncludeTokensCheckbox: document.getElementById('exportIncludeTokensCheckbox'),
+  exportWorkspacesBtn: document.getElementById('exportWorkspacesBtn'),
+  importWorkspacesBtn: document.getElementById('importWorkspacesBtn'),
+  importWorkspacesInput: document.getElementById('importWorkspacesInput'),
   settingsForm: document.getElementById('settingsForm'),
+  editingWorkspaceId: document.getElementById('editingWorkspaceId'),
+  wmFormTitle: document.getElementById('wmFormTitle'),
+  wmFormHint: document.getElementById('wmFormHint'),
+  wsName: document.getElementById('wsName'),
+  wsMode: document.getElementById('wsMode'),
   ghOwner: document.getElementById('ghOwner'),
   ghRepo: document.getElementById('ghRepo'),
   ghBranch: document.getElementById('ghBranch'),
+  reusePatBox: document.getElementById('reusePatBox'),
+  reusePatCheckbox: document.getElementById('reusePatCheckbox'),
+  reusePatLabel: document.getElementById('reusePatLabel'),
+  ghTokenFieldWrap: document.getElementById('ghTokenFieldWrap'),
   ghToken: document.getElementById('ghToken'),
   toggleTokenVisibilityBtn: document.getElementById('toggleTokenVisibilityBtn'),
   testConnectionBtn: document.getElementById('testConnectionBtn'),
   clearSettingsBtn: document.getElementById('clearSettingsBtn'),
+  saveSettingsBtn: document.getElementById('saveSettingsBtn'),
   connectionTestResult: document.getElementById('connectionTestResult'),
+  refreshCacheStatsBtn: document.getElementById('refreshCacheStatsBtn'),
+  cacheLocalStorageSize: document.getElementById('cacheLocalStorageSize'),
+  cacheIndexedDbSize: document.getElementById('cacheIndexedDbSize'),
+  cacheTotalSize: document.getElementById('cacheTotalSize'),
+  clearCacheOnlyBtn: document.getElementById('clearCacheOnlyBtn'),
+  wipeAllDataBtn: document.getElementById('wipeAllDataBtn'),
 
   // Add / Edit Item Modal
   sectionFormModal: document.getElementById('sectionFormModal'),
@@ -284,6 +445,10 @@ const dom = {
   sectionFormModalSubtitle: document.getElementById('sectionFormModalSubtitle'),
   sectionForm: document.getElementById('sectionForm'),
   editingSectionId: document.getElementById('editingSectionId'),
+  itemTypeToggleField: document.getElementById('itemTypeToggleField'),
+  itemTypeSegmentedControl: document.getElementById('itemTypeSegmentedControl'),
+  lockedTypeBadgeWrap: document.getElementById('lockedTypeBadgeWrap'),
+  lockedTypeBadge: document.getElementById('lockedTypeBadge'),
   typeToggleSection: document.getElementById('typeToggleSection'),
   typeTogglePage: document.getElementById('typeTogglePage'),
   targetFolderPreview: document.getElementById('targetFolderPreview'),
@@ -294,6 +459,25 @@ const dom = {
   addCustomCategoryBtn: document.getElementById('addCustomCategoryBtn'),
   cancelCustomCategoryBtn: document.getElementById('cancelCustomCategoryBtn'),
   sectionTags: document.getElementById('sectionTags'),
+  tagCombobox: document.getElementById('tagCombobox'),
+  tagComboboxControl: document.getElementById('tagComboboxControl'),
+  tagChipsList: document.getElementById('tagChipsList'),
+  tagComboboxMenu: document.getElementById('tagComboboxMenu'),
+
+  // Archive Form Inputs
+  archiveMetaFields: document.getElementById('archiveMetaFields'),
+  archiveVersion: document.getElementById('archiveVersion'),
+  archiveDemoUrl: document.getElementById('archiveDemoUrl'),
+  zipUploadSection: document.getElementById('zipUploadSection'),
+  archiveZipRequiredMark: document.getElementById('archiveZipRequiredMark'),
+  zipDropzone: document.getElementById('zipDropzone'),
+  archiveZipInput: document.getElementById('archiveZipInput'),
+  zipDropzoneLabel: document.getElementById('zipDropzoneLabel'),
+  zipSelectedBox: document.getElementById('zipSelectedBox'),
+  zipSelectedName: document.getElementById('zipSelectedName'),
+  zipSelectedSize: document.getElementById('zipSelectedSize'),
+  clearZipBtn: document.getElementById('clearZipBtn'),
+
   sectionImageInput: document.getElementById('sectionImageInput'),
   imageDropzone: document.getElementById('imageDropzone'),
   uploadDropzoneLabel: document.getElementById('uploadDropzoneLabel'),
@@ -303,6 +487,13 @@ const dom = {
   imagePreviewSub: document.getElementById('imagePreviewSub'),
   removeImageBtn: document.getElementById('removeImageBtn'),
   editCodeLoadingNotice: document.getElementById('editCodeLoadingNotice'),
+  editCodeLoadingText: document.getElementById('editCodeLoadingText'),
+  codeEditorsGrid: document.getElementById('codeEditorsGrid'),
+  codeFieldHtml: document.getElementById('codeFieldHtml'),
+  codeFieldCss: document.getElementById('codeFieldCss'),
+  codeFieldJs: document.getElementById('codeFieldJs'),
+  codeFieldOther: document.getElementById('codeFieldOther'),
+  sectionOtherLabel: document.getElementById('sectionOtherLabel'),
   sectionHtml: document.getElementById('sectionHtml'),
   sectionCss: document.getElementById('sectionCss'),
   sectionJs: document.getElementById('sectionJs'),
@@ -326,6 +517,20 @@ const dom = {
   viewerWorkspace: document.getElementById('viewerWorkspace'),
   viewerLeftCol: document.getElementById('viewerLeftCol'),
   viewerRightCol: document.getElementById('viewerRightCol'),
+  viewerCodeRightWrap: document.getElementById('viewerCodeRightWrap'),
+  viewerArchivePanel: document.getElementById('viewerArchivePanel'),
+  archiveDetailFilename: document.getElementById('archiveDetailFilename'),
+  archiveDetailVersionBadge: document.getElementById('archiveDetailVersionBadge'),
+  archiveDetailSize: document.getElementById('archiveDetailSize'),
+  archiveDetailDemoBtn: document.getElementById('archiveDetailDemoBtn'),
+  archiveDetailDownloadBtn: document.getElementById('archiveDetailDownloadBtn'),
+  archiveDetailDownloadLabel: document.getElementById('archiveDetailDownloadLabel'),
+  copyArchiveNotesBtn: document.getElementById('copyArchiveNotesBtn'),
+  copyArchiveNotesLabel: document.getElementById('copyArchiveNotesLabel'),
+  archiveNotesLoading: document.getElementById('archiveNotesLoading'),
+  archiveNotesSurface: document.getElementById('archiveNotesSurface'),
+  archiveNotesEmpty: document.getElementById('archiveNotesEmpty'),
+  archiveNotesContent: document.getElementById('archiveNotesContent'),
   viewerSnapshotStatus: document.getElementById('viewerSnapshotStatus'),
   viewerSnapshotMedia: document.getElementById('viewerSnapshotMedia'),
   viewerSnapshotViewport: document.getElementById('viewerSnapshotViewport'),
@@ -374,6 +579,13 @@ const dom = {
   deleteSectionName: document.getElementById('deleteSectionName'),
   deleteFolderPath: document.getElementById('deleteFolderPath'),
   confirmDeleteBtn: document.getElementById('confirmDeleteBtn'),
+
+  // Browser Cache & Wipe Confirmation Modal
+  cacheConfirmModal: document.getElementById('cacheConfirmModal'),
+  cacheConfirmTitle: document.getElementById('cacheConfirmTitle'),
+  cacheConfirmMessage: document.getElementById('cacheConfirmMessage'),
+  confirmCacheActionBtn: document.getElementById('confirmCacheActionBtn'),
+  confirmCacheActionLabel: document.getElementById('confirmCacheActionLabel'),
 
   // Full-Size Image Lightbox Modal
   imageLightboxModal: document.getElementById('imageLightboxModal'),
@@ -425,7 +637,29 @@ function sanitizeRepoConfig(raw = {}) {
   return { owner, repo, branch, token };
 }
 
-function loadConfig() {
+function normalizeWorkspaceMode(mode) {
+  return WORKSPACE_MODES[mode] ? mode : 'code-both';
+}
+
+function sanitizeWorkspace(raw = {}) {
+  const repoCfg = sanitizeRepoConfig(raw);
+  const mode = normalizeWorkspaceMode(raw.mode);
+  const fallbackName = repoCfg.repo || 'My Workspace';
+  const name = String(raw.name || '').trim() || fallbackName;
+  const id = String(raw.id || '').trim() || `ws_${generateId()}`;
+
+  return {
+    id,
+    name,
+    mode,
+    owner: repoCfg.owner,
+    repo: repoCfg.repo,
+    branch: repoCfg.branch || 'main',
+    token: repoCfg.token,
+  };
+}
+
+function loadLegacyConfig() {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) {
@@ -437,11 +671,160 @@ function loadConfig() {
   }
 }
 
-function saveConfigToStorage(config) {
-  const sanitized = sanitizeRepoConfig(config);
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(sanitized));
-  state.config = sanitized;
-  return sanitized;
+function saveWorkspacesToStorage() {
+  try {
+    localStorage.setItem(WORKSPACES_STORAGE_KEY, JSON.stringify(state.workspaces));
+    if (state.activeWorkspaceId) {
+      localStorage.setItem(ACTIVE_WORKSPACE_STORAGE_KEY, state.activeWorkspaceId);
+    } else {
+      localStorage.removeItem(ACTIVE_WORKSPACE_STORAGE_KEY);
+    }
+    const active = getActiveWorkspace();
+    if (active && hasRepoConfig(active)) {
+      localStorage.setItem(
+        STORAGE_KEY,
+        JSON.stringify({
+          owner: active.owner,
+          repo: active.repo,
+          branch: active.branch,
+          token: active.token,
+        })
+      );
+    } else {
+      localStorage.removeItem(STORAGE_KEY);
+    }
+  } catch {
+    // Ignore storage quota errors gracefully
+  }
+}
+
+function getActiveWorkspace() {
+  if (!state.activeWorkspaceId) return null;
+  return state.workspaces.find((ws) => ws.id === state.activeWorkspaceId) || null;
+}
+
+function getActiveWorkspaceMode() {
+  const active = getActiveWorkspace();
+  return normalizeWorkspaceMode(active?.mode);
+}
+
+function getActiveWorkspaceModeConfig() {
+  return WORKSPACE_MODES[getActiveWorkspaceMode()] || WORKSPACE_MODES['code-both'];
+}
+
+function getAllowedTypesForWorkspace() {
+  return getActiveWorkspaceModeConfig().allowedTypes;
+}
+
+function getDefaultViewForWorkspace() {
+  return getActiveWorkspaceModeConfig().defaultView;
+}
+
+function ensureValidActiveViewForWorkspace() {
+  const mode = getActiveWorkspaceMode();
+  if (mode === 'code-sections') {
+    state.activeView = 'section';
+  } else if (mode === 'code-pages') {
+    state.activeView = 'page';
+  } else if (mode === 'zip-vault') {
+    state.activeView = 'archive';
+  } else {
+    if (!['all', 'section', 'page'].includes(state.activeView)) {
+      state.activeView = 'all';
+    }
+  }
+}
+
+function syncActiveConfigFromWorkspace() {
+  const active = getActiveWorkspace();
+  if (active) {
+    state.config = {
+      owner: active.owner,
+      repo: active.repo,
+      branch: active.branch || 'main',
+      token: active.token || '',
+    };
+  } else {
+    state.config = { owner: '', repo: '', branch: 'main', token: '' };
+  }
+  ensureValidActiveViewForWorkspace();
+}
+
+/**
+ * Automatic backward-compatible migration:
+ * If legacy `shelfcode_github_config` exists and `shelfcode_workspaces` does not,
+ * migrate it automatically as the first workspace (`mode: "code-both"`) so zero settings or caches are lost.
+ */
+function initWorkspaces() {
+  let workspaces = [];
+  let loadedFromNewKey = false;
+
+  try {
+    const rawList = localStorage.getItem(WORKSPACES_STORAGE_KEY);
+    if (rawList !== null) {
+      loadedFromNewKey = true;
+      const parsed = JSON.parse(rawList);
+      if (Array.isArray(parsed)) {
+        workspaces = parsed
+          .map(sanitizeWorkspace)
+          .filter((ws) => Boolean(ws.owner && ws.repo));
+      }
+    }
+  } catch {
+    workspaces = [];
+  }
+
+  if (!loadedFromNewKey) {
+    const legacy = loadLegacyConfig();
+    if (legacy.owner && legacy.repo) {
+      const migrated = sanitizeWorkspace({
+        id: `ws_${generateId()}`,
+        name: legacy.repo || 'Main Code Library',
+        mode: 'code-both',
+        owner: legacy.owner,
+        repo: legacy.repo,
+        branch: legacy.branch || 'main',
+        token: legacy.token || '',
+      });
+      workspaces = [migrated];
+      state.workspaces = workspaces;
+      state.activeWorkspaceId = migrated.id;
+      saveWorkspacesToStorage();
+      syncActiveConfigFromWorkspace();
+      return;
+    }
+  }
+
+  state.workspaces = workspaces;
+
+  let savedActiveId = null;
+  try {
+    savedActiveId = localStorage.getItem(ACTIVE_WORKSPACE_STORAGE_KEY);
+  } catch {
+    savedActiveId = null;
+  }
+
+  if (savedActiveId && workspaces.some((ws) => ws.id === savedActiveId)) {
+    state.activeWorkspaceId = savedActiveId;
+  } else if (workspaces.length > 0) {
+    state.activeWorkspaceId = workspaces[0].id;
+  } else {
+    state.activeWorkspaceId = null;
+  }
+
+  syncActiveConfigFromWorkspace();
+}
+
+function findSavedTokenForOwner(owner, excludeWorkspaceId = null) {
+  const target = String(owner || '').trim().toLowerCase();
+  if (!target) return null;
+  const match = state.workspaces.find(
+    (ws) =>
+      ws.id !== excludeWorkspaceId &&
+      ws.owner.toLowerCase() === target &&
+      Boolean(ws.token && ws.token.trim())
+  );
+  return match || null;
 }
 
 function getCacheNamespace(cfg = state.config) {
@@ -454,6 +837,53 @@ function getManifestCacheKey(cfg = state.config) {
 
 function getIndexCacheKey(type, cfg = state.config) {
   return `${getCacheNamespace(cfg)}::index::${type}`;
+}
+
+function getRepoSizeCacheKey(cfg = state.config) {
+  return `${getCacheNamespace(cfg)}::repo_size_kb`;
+}
+
+function readCachedRepoSize(cfg = state.config) {
+  if (!hasRepoConfig(cfg)) return null;
+  try {
+    const raw = localStorage.getItem(getRepoSizeCacheKey(cfg));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (parsed && Number.isFinite(Number(parsed.sizeKB))) {
+      return Math.max(0, Number(parsed.sizeKB));
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function writeCachedRepoSize(sizeKB, cfg = state.config) {
+  if (!hasRepoConfig(cfg) || !Number.isFinite(Number(sizeKB))) return;
+  try {
+    localStorage.setItem(
+      getRepoSizeCacheKey(cfg),
+      JSON.stringify({
+        sizeKB: Math.max(0, Number(sizeKB)),
+        cachedAt: new Date().toISOString(),
+      })
+    );
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function formatRepoSizeFromKB(sizeKB) {
+  const kb = Math.max(0, Number(sizeKB) || 0);
+  if (kb < 1024) {
+    return `${Math.round(kb)} KB`;
+  }
+  const mb = kb / 1024;
+  if (mb < 1024) {
+    return `${mb >= 100 ? mb.toFixed(0) : mb.toFixed(1)} MB`;
+  }
+  const gb = mb / 1024;
+  return `${gb.toFixed(2)} GB`;
 }
 
 function readCachedManifest(cfg = state.config) {
@@ -522,6 +952,7 @@ function clearRepoBrowserCache(cfg = state.config) {
   if (!hasRepoConfig(cfg)) return;
   try {
     localStorage.removeItem(getManifestCacheKey(cfg));
+    localStorage.removeItem(getRepoSizeCacheKey(cfg));
     INDEX_TYPE_KEYS.forEach((type) => {
       localStorage.removeItem(getIndexCacheKey(type, cfg));
     });
@@ -554,28 +985,16 @@ function resetInMemoryLibraryState() {
   state.loadedTypes.clear();
   state.loadingTypes.clear();
   state.syncStatus = 'idle';
+  state.repoSizeKB = null;
   clearSessionCaches();
 }
 
-function clearConfigStorage() {
-  const prevConfig = { ...state.config };
-  clearRepoBrowserCache(prevConfig);
-  clearSessionCaches({ includeIndexedDB: true, cfg: prevConfig });
-  localStorage.removeItem(STORAGE_KEY);
-  state.config = { owner: '', repo: '', branch: 'main', token: '' };
-  state.activeView = 'all';
-  state.activeCategory = 'all';
-  state.activeTag = null;
-  state.searchQuery = '';
-  resetInMemoryLibraryState();
-}
-
 function hasRepoConfig(cfg = state.config) {
-  return Boolean(cfg.owner && cfg.repo);
+  return Boolean(cfg && cfg.owner && cfg.repo);
 }
 
 function hasWriteConfig(cfg = state.config) {
-  return Boolean(cfg.owner && cfg.repo && cfg.token);
+  return Boolean(cfg && cfg.owner && cfg.repo && cfg.token);
 }
 
 /* ============================================================================
@@ -621,7 +1040,7 @@ function readFileAsBase64(file) {
       const result = String(reader.result || '');
       const commaIndex = result.indexOf(',');
       if (commaIndex === -1) {
-        reject(new Error('Could not read image data.'));
+        reject(new Error('Could not read file data.'));
         return;
       }
       resolve({
@@ -629,7 +1048,7 @@ function readFileAsBase64(file) {
         base64: result.slice(commaIndex + 1),
       });
     };
-    reader.onerror = () => reject(new Error('Failed to read selected image file.'));
+    reader.onerror = () => reject(new Error('Failed to read selected file.'));
     reader.readAsDataURL(file);
   });
 }
@@ -644,6 +1063,59 @@ function formatFileSize(bytes) {
   if (size < 1024) return `${size} B`;
   if (size < 1024 * 1024) return `${Math.max(1, Math.round(size / 1024))} KB`;
   return `${(size / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+function sanitizeZipFilename(rawName, fallbackTitle = 'archive') {
+  const base = String(rawName || '')
+    .trim()
+    .replace(/\.zip$/i, '');
+  const clean = slugify(base || fallbackTitle, 'archive');
+  return `${clean}.zip`;
+}
+
+/**
+ * Centralized Security & Sanitization Utilities:
+ * - escapeHtml(): strict HTML entity escaping for any dynamic string
+ * - redactSensitiveTokens(): strips accidental PAT or Bearer credentials from error/status text
+ * - sanitizeExternalUrl() / isSafeExternalUrl(): strictly permits only http:// and https:// URLs
+ */
+const HTML_ESCAPE_MAP = {
+  '&': '&amp;',
+  '<': '&lt;',
+  '>': '&gt;',
+  '"': '&quot;',
+  "'": '&#39;',
+};
+
+function escapeHtml(value) {
+  return String(value ?? '').replace(/[&<>"']/g, (ch) => HTML_ESCAPE_MAP[ch] || ch);
+}
+
+function redactSensitiveTokens(text) {
+  return String(text ?? '')
+    .replace(/github_pat_[A-Za-z0-9_]+/g, '[redacted-token]')
+    .replace(/\bgh[pousr]_[A-Za-z0-9_]+/g, '[redacted-token]')
+    .replace(/Bearer\s+[A-Za-z0-9._-]+/gi, 'Bearer [redacted]');
+}
+
+function sanitizeExternalUrl(rawUrl) {
+  const trimmed = String(rawUrl || '').trim();
+  if (!trimmed) return '';
+  // Explicitly reject control characters or non-HTTP(S) schemes (javascript:, data:, vbscript:, etc.)
+  if (/[\u0000-\u001F\u007F]/.test(trimmed)) return '';
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      return '';
+    }
+    return parsed.href;
+  } catch {
+    return '';
+  }
+}
+
+function isSafeExternalUrl(rawUrl) {
+  return Boolean(sanitizeExternalUrl(rawUrl));
 }
 
 function loadImageElementFromBlob(blob) {
@@ -838,25 +1310,28 @@ function getMimeFromPath(filePath) {
 
 /**
  * Tag Sanitization:
- * Splits by comma, strips stray leading/trailing punctuation (e.g. periods, commas, hashes),
- * normalizes spacing and lowercase formatting, and deduplicates automatically.
+ * Trims whitespace, strips stray leading/trailing punctuation (e.g. periods, commas,
+ * semicolons, colons, slashes, hashes), collapses internal multiple spaces into one,
+ * and prevents empty strings. Preserves clean casing so workspace case-matching works naturally.
  */
 function sanitizeSingleTag(rawTag) {
   return String(rawTag || '')
     .trim()
     .replace(/^[\s.,;:!?#@'"`~_\-()/\\[\]{}|]+|[\s.,;:!?#@'"`~_\-()/\\[\]{}|]+$/g, '')
     .replace(/\s+/g, ' ')
-    .toLowerCase();
+    .trim();
 }
 
 function parseTagsInput(raw) {
   const parts = Array.isArray(raw) ? raw : String(raw || '').split(',');
-  const seen = new Set();
+  const seenLower = new Set();
   const result = [];
   parts.forEach((part) => {
     const cleaned = sanitizeSingleTag(part);
-    if (cleaned && !seen.has(cleaned)) {
-      seen.add(cleaned);
+    if (!cleaned) return;
+    const lower = cleaned.toLowerCase();
+    if (!seenLower.has(lower)) {
+      seenLower.add(lower);
       result.push(cleaned);
     }
   });
@@ -900,8 +1375,9 @@ function normalizeTypeKey(rawType) {
 }
 
 function getAllLoadedItems() {
+  const allowed = getAllowedTypesForWorkspace();
   const merged = [];
-  INDEX_TYPE_KEYS.forEach((type) => {
+  allowed.forEach((type) => {
     if (state.loadedTypes.has(type)) {
       merged.push(...state.itemsByType[type]);
     }
@@ -1070,6 +1546,46 @@ function normalizeItem(raw) {
   }
 
   const rawFiles = raw.files || {};
+
+  if (type === 'archive') {
+    const notesFile =
+      typeof rawFiles.notes === 'string' && rawFiles.notes
+        ? rawFiles.notes
+        : typeof rawFiles.other === 'string' && rawFiles.other
+          ? rawFiles.other
+          : null;
+    const zipSize = Number.isFinite(Number(rawFiles.zipSize))
+      ? Math.max(0, Number(rawFiles.zipSize))
+      : 0;
+
+    return {
+      id: String(raw.id || generateId()),
+      type: 'archive',
+      title: String(raw.title || 'Untitled Archive'),
+      category,
+      version: typeof raw.version === 'string' ? raw.version.trim() : '',
+      demoUrl: typeof raw.demoUrl === 'string' ? raw.demoUrl.trim() : '',
+      tags,
+      folderPath,
+      files: {
+        zip: typeof rawFiles.zip === 'string' && rawFiles.zip ? rawFiles.zip : null,
+        zipSize,
+        image: typeof rawFiles.image === 'string' && rawFiles.image ? rawFiles.image : null,
+        notes: notesFile,
+        other: notesFile,
+        html: null,
+        css: null,
+        js: null,
+      },
+      createdAt,
+      updatedAt,
+      isLegacy: false,
+      legacyCode: null,
+      legacyImageUrl: '',
+      legacyImagePath: '',
+    };
+  }
+
   return {
     id: String(raw.id || generateId()),
     type,
@@ -1107,6 +1623,30 @@ function serializeItemForIndex(item) {
       css: item.legacyCode?.css || '',
       js: item.legacyCode?.js || '',
       other: item.legacyCode?.other || '',
+      createdAt: item.createdAt,
+      updatedAt: item.updatedAt,
+    };
+  }
+
+  if (item.type === 'archive') {
+    const notesFilename = item.files?.notes || item.files?.other || null;
+    return {
+      id: item.id,
+      type: 'archive',
+      title: item.title,
+      category: item.category,
+      version: String(item.version || '').trim(),
+      demoUrl: String(item.demoUrl || '').trim(),
+      tags: parseTagsInput(item.tags),
+      folderPath: item.folderPath,
+      files: {
+        zip: item.files?.zip || null,
+        zipSize: Number.isFinite(Number(item.files?.zipSize))
+          ? Math.max(0, Number(item.files.zipSize))
+          : 0,
+        image: item.files?.image || null,
+        notes: notesFilename,
+      },
       createdAt: item.createdAt,
       updatedAt: item.updatedAt,
     };
@@ -1161,9 +1701,9 @@ async function parseGitHubError(response) {
   let apiMessage = '';
   try {
     const payload = await response.json();
-    apiMessage = payload.message || '';
+    apiMessage = redactSensitiveTokens(payload.message || '');
   } catch {
-    apiMessage = response.statusText || 'Request failed';
+    apiMessage = redactSensitiveTokens(response.statusText || 'Request failed');
   }
 
   if (response.status === 401) {
@@ -1243,6 +1783,7 @@ async function testGitHubConnection(rawCfg) {
     isPrivate: Boolean(repoData.private),
     canPush: Boolean(repoData.permissions?.push),
     defaultBranch: repoData.default_branch,
+    sizeKB: Number.isFinite(Number(repoData.size)) ? Math.max(0, Number(repoData.size)) : 0,
     isEmptyRepo,
     normalized: cfg,
   };
@@ -1607,6 +2148,154 @@ async function commitManifestToGitHub(manifest, sha, commitMessage, cfg = state.
   return putGitHubBase64File(MANIFEST_FILE_PATH, base64, commitMessage, sha, cfg);
 }
 
+/**
+ * Fetches live repository size (in KB) from GET /repos/{owner}/{repo}
+ * and caches it per workspace in localStorage.
+ */
+async function fetchRepoSizeFromGitHub(cfg = state.config) {
+  if (!hasRepoConfig(cfg)) return null;
+  const owner = encodeURIComponent(cfg.owner);
+  const repo = encodeURIComponent(cfg.repo);
+  const res = await fetch(`${GITHUB_API_BASE}/repos/${owner}/${repo}?_t=${Date.now()}`, {
+    headers: buildGitHubHeaders(cfg.token),
+    cache: 'no-store',
+  });
+  if (!res.ok) return null;
+  const data = await res.json();
+  if (!Number.isFinite(Number(data?.size))) return null;
+  const sizeKB = Math.max(0, Number(data.size));
+  writeCachedRepoSize(sizeKB, cfg);
+  return sizeKB;
+}
+
+async function refreshRepoSize({ cfg = state.config } = {}) {
+  if (!hasRepoConfig(cfg)) {
+    state.repoSizeKB = null;
+    state.repoSizeLoading = false;
+    renderRepoStorageMeter();
+    return;
+  }
+
+  const targetNamespace = getCacheNamespace(cfg);
+  const cached = readCachedRepoSize(cfg);
+  if (cached !== null && state.repoSizeKB === null) {
+    state.repoSizeKB = cached;
+    renderRepoStorageMeter();
+  }
+
+  state.repoSizeLoading = true;
+  try {
+    const freshSize = await fetchRepoSizeFromGitHub(cfg);
+    if (getCacheNamespace(state.config) !== targetNamespace) return;
+    if (freshSize !== null) {
+      state.repoSizeKB = freshSize;
+    }
+  } catch {
+    // Keep cached value silently if repo metadata fetch fails
+  } finally {
+    if (getCacheNamespace(state.config) === targetNamespace) {
+      state.repoSizeLoading = false;
+      renderRepoStorageMeter();
+    }
+  }
+}
+
+/**
+ * Authenticated large binary fetch (up to 25 MB) for private & public GitHub repos.
+ * Primary: Contents API with `Accept: application/vnd.github.raw+json`.
+ * Fallback: Git Blobs API (`GET /repos/{owner}/{repo}/git/blobs/{sha}` with `Accept: application/vnd.github.raw`),
+ * which reliably streams files > 1 MB even when Contents API raw responses are restricted.
+ */
+async function fetchPrivateGitHubFileBlob(workspace, filePath) {
+  const cfg = sanitizeRepoConfig(workspace || state.config);
+  if (!hasRepoConfig(cfg) || !filePath) {
+    throw new Error('Workspace repository or file path is missing.');
+  }
+
+  const owner = encodeURIComponent(cfg.owner);
+  const repo = encodeURIComponent(cfg.repo);
+  const branch = encodeURIComponent(cfg.branch || 'main');
+  const encodedPath = encodeRepoPath(filePath);
+
+  const rawHeaders = {
+    Accept: 'application/vnd.github.raw+json',
+    'X-GitHub-Api-Version': '2022-11-28',
+  };
+  if (cfg.token) {
+    rawHeaders.Authorization = `Bearer ${cfg.token}`;
+  }
+
+  const contentsUrl = `${GITHUB_API_BASE}/repos/${owner}/${repo}/contents/${encodedPath}?ref=${branch}`;
+  let contentsErrStatus = 0;
+
+  try {
+    const res = await fetch(contentsUrl, {
+      headers: rawHeaders,
+      cache: 'no-store',
+    });
+    if (res.ok) {
+      return await res.blob();
+    }
+    contentsErrStatus = res.status;
+    if (res.status === 401) {
+      throw new Error(await parseGitHubError(res));
+    }
+  } catch (err) {
+    if (contentsErrStatus === 401) {
+      throw err;
+    }
+  }
+
+  // Fallback for large binary blobs (>1 MB): resolve file SHA from parent directory listing, then stream via Git Blobs API
+  const pathSegments = String(filePath).split('/').filter(Boolean);
+  const targetName = pathSegments.pop() || '';
+  const parentDir = pathSegments.join('/');
+  const folderFiles = await listGitHubFolderFiles(parentDir, cfg);
+  const matchedFile = folderFiles.find((f) => f.name === targetName || f.path === filePath);
+
+  if (!matchedFile || !matchedFile.sha) {
+    throw new Error(
+      `Could not locate "${targetName || filePath}" in ${cfg.owner}/${cfg.repo} (branch "${cfg.branch}").`
+    );
+  }
+
+  const blobHeaders = {
+    Accept: 'application/vnd.github.raw',
+    'X-GitHub-Api-Version': '2022-11-28',
+  };
+  if (cfg.token) {
+    blobHeaders.Authorization = `Bearer ${cfg.token}`;
+  }
+
+  const blobUrl = `${GITHUB_API_BASE}/repos/${owner}/${repo}/git/blobs/${encodeURIComponent(
+    matchedFile.sha
+  )}`;
+  const blobRes = await fetch(blobUrl, {
+    headers: blobHeaders,
+    cache: 'no-store',
+  });
+
+  if (!blobRes.ok) {
+    throw new Error(await parseGitHubError(blobRes));
+  }
+
+  return blobRes.blob();
+}
+
+async function downloadPrivateGitHubFile(workspace, filePath, filename) {
+  const blob = await fetchPrivateGitHubFileBlob(workspace, filePath);
+  const safeName = filename || String(filePath).split('/').pop() || 'archive.zip';
+  const blobUrl = URL.createObjectURL(blob);
+  const anchor = document.createElement('a');
+  anchor.href = blobUrl;
+  anchor.download = safeName;
+  anchor.style.display = 'none';
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  window.setTimeout(() => URL.revokeObjectURL(blobUrl), 15000);
+}
+
 /* ============================================================================
    On-Demand Code Loading & Private Repo Image Blob/Object URL Caching
    ============================================================================ */
@@ -1805,6 +2494,93 @@ async function idbClearImagesForRepo(cfg = state.config) {
   });
 }
 
+async function idbGetAllImageStats() {
+  const db = await openImageCacheDB();
+  if (!db) return { bytes: 0, count: 0 };
+  return new Promise((resolve) => {
+    let bytes = 0;
+    let count = 0;
+    try {
+      const tx = db.transaction(IMAGE_STORE_NAME, 'readonly');
+      const store = tx.objectStore(IMAGE_STORE_NAME);
+      const req = store.openCursor();
+      req.onsuccess = (event) => {
+        const cursor = event.target.result;
+        if (cursor) {
+          const val = cursor.value;
+          count += 1;
+          if (val?.blob && typeof val.blob.size === 'number') {
+            bytes += val.blob.size;
+          }
+          cursor.continue();
+        }
+      };
+      tx.oncomplete = () => resolve({ bytes, count });
+      tx.onerror = () => resolve({ bytes, count });
+      tx.onabort = () => resolve({ bytes, count });
+    } catch {
+      resolve({ bytes: 0, count: 0 });
+    }
+  });
+}
+
+async function idbClearAllImages() {
+  const db = await openImageCacheDB();
+  if (!db) return;
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(IMAGE_STORE_NAME, 'readwrite');
+      const store = tx.objectStore(IMAGE_STORE_NAME);
+      store.clear();
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+      tx.onabort = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
+}
+
+function calculateLocalStorageCacheBytes() {
+  let bytes = 0;
+  try {
+    for (let i = 0; i < localStorage.length; i += 1) {
+      const key = localStorage.key(i);
+      if (key && key.startsWith(CACHE_PREFIX)) {
+        const val = localStorage.getItem(key) || '';
+        bytes += (key.length + val.length) * 2; // UTF-16 code units
+      }
+    }
+  } catch {
+    return 0;
+  }
+  return bytes;
+}
+
+function clearAllLocalStorageMetadataCache() {
+  try {
+    const keysToRemove = [];
+    for (let i = 0; i < localStorage.length; i += 1) {
+      const key = localStorage.key(i);
+      if (key && key.startsWith(CACHE_PREFIX)) {
+        keysToRemove.push(key);
+      }
+    }
+    keysToRemove.forEach((key) => localStorage.removeItem(key));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+function formatCacheBytes(bytes) {
+  const size = Math.max(0, Number(bytes) || 0);
+  if (size === 0) return '0 B';
+  if (size < 1024) return `${size} B`;
+  if (size < 1024 * 1024) return `${(size / 1024).toFixed(1)} KB`;
+  if (size < 1024 * 1024 * 1024) return `${(size / (1024 * 1024)).toFixed(2)} MB`;
+  return `${(size / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
+
 function storeImageInCaches(repoPath, versionStamp, blob, mime, cfg = state.config) {
   const cacheKey = buildImageCacheKey(repoPath, versionStamp, cfg);
   const existing = state.imageCache.get(cacheKey);
@@ -1993,13 +2769,13 @@ function showToast(title, message = '', variant = 'info', duration = 4200) {
 
   const titleEl = document.createElement('div');
   titleEl.className = 'toast-title';
-  titleEl.textContent = title;
+  titleEl.textContent = redactSensitiveTokens(title);
   body.appendChild(titleEl);
 
   if (message) {
     const msgEl = document.createElement('div');
     msgEl.className = 'toast-message';
-    msgEl.textContent = message;
+    msgEl.textContent = redactSensitiveTokens(message);
     body.appendChild(msgEl);
   }
 
@@ -2028,8 +2804,8 @@ function showToast(title, message = '', variant = 'info', duration = 4200) {
 }
 
 function showErrorBanner(title, message) {
-  dom.errorBannerTitle.textContent = title;
-  dom.errorBannerMessage.textContent = message;
+  dom.errorBannerTitle.textContent = redactSensitiveTokens(title);
+  dom.errorBannerMessage.textContent = redactSensitiveTokens(message);
   dom.errorBanner.hidden = false;
 }
 
@@ -2042,10 +2818,11 @@ function hideErrorBanner() {
    ============================================================================ */
 
 function getRequiredTypesForView(view = state.activeView) {
-  if (INDEX_TYPES[view]) {
+  const allowed = getAllowedTypesForWorkspace();
+  if (INDEX_TYPES[view] && allowed.includes(view)) {
     return [view];
   }
-  return [...INDEX_TYPE_KEYS];
+  return [...allowed];
 }
 
 function isActiveViewLoading() {
@@ -2168,6 +2945,8 @@ async function ensureViewIndexesLoaded(view = state.activeView, { force = false 
  */
 async function loadLibrary({ force = false, silent = false } = {}) {
   updateSidebarRepoStatus();
+  renderWorkspaceSwitcher();
+  renderRepoStorageMeter();
 
   if (!hasRepoConfig()) {
     resetInMemoryLibraryState();
@@ -2177,6 +2956,9 @@ async function loadLibrary({ force = false, silent = false } = {}) {
   }
 
   hideErrorBanner();
+
+  // Refresh live repo storage meter in parallel (non-blocking)
+  refreshRepoSize({ cfg: state.config });
 
   if (force) {
     await idbClearImagesForRepo(state.config);
@@ -2212,8 +2994,12 @@ async function loadLibrary({ force = false, silent = false } = {}) {
     renderSyncStatusBadge();
   }
 
+  const targetNamespace = getCacheNamespace(state.config);
+
   try {
     const manifestResult = await fetchManifestFromGitHub(state.config);
+    if (getCacheNamespace(state.config) !== targetNamespace) return;
+
     state.manifest = manifestResult.manifest;
     state.manifestSha = manifestResult.sha;
     state.isLegacyManifest = manifestResult.isLegacy;
@@ -2234,19 +3020,25 @@ async function loadLibrary({ force = false, silent = false } = {}) {
       await ensureViewIndexesLoaded(state.activeView, { force });
     }
 
+    if (getCacheNamespace(state.config) !== targetNamespace) return;
+
     state.syncStatus = 'synced';
     if (!silent) {
       const total = getManifestTotalCount();
+      const isVault = getActiveWorkspaceMode() === 'zip-vault';
       showToast(
-        'Library synced',
+        isVault ? 'Vault synced' : 'Library synced',
         manifestResult.exists
-          ? `Synced ${total} ${total === 1 ? 'item' : 'items'} with GitHub.`
-          : 'Connected to repository. Add your first section or page to initialize data.json.',
+          ? `Synced ${total} ${isVault ? (total === 1 ? 'archive' : 'archives') : total === 1 ? 'item' : 'items'} with GitHub.`
+          : isVault
+            ? 'Connected to repository. Upload your first ZIP archive to initialize archives/index.json.'
+            : 'Connected to repository. Add your first section or page to initialize data.json.',
         'success',
         2800
       );
     }
   } catch (err) {
+    if (getCacheNamespace(state.config) !== targetNamespace) return;
     state.isManifestLoading = false;
     state.syncStatus = hadWarmCache ? 'cached' : 'error';
     showErrorBanner('GitHub sync failed', err.message);
@@ -2254,8 +3046,10 @@ async function loadLibrary({ force = false, silent = false } = {}) {
       showToast('Sync failed', err.message, 'error', 6000);
     }
   } finally {
-    setSyncIndicator(false);
-    renderAll();
+    if (getCacheNamespace(state.config) === targetNamespace) {
+      setSyncIndicator(false);
+      renderAll();
+    }
   }
 }
 
@@ -2367,11 +3161,13 @@ function getManifestTypeCount(type) {
 }
 
 function getManifestTotalCount() {
-  return INDEX_TYPE_KEYS.reduce((sum, type) => sum + getManifestTypeCount(type), 0);
+  const allowed = getAllowedTypesForWorkspace();
+  return allowed.reduce((sum, type) => sum + getManifestTypeCount(type), 0);
 }
 
 function getItemsForActiveView() {
-  if (INDEX_TYPES[state.activeView]) {
+  const allowed = getAllowedTypesForWorkspace();
+  if (INDEX_TYPES[state.activeView] && allowed.includes(state.activeView)) {
     return state.itemsByType[state.activeView] || [];
   }
   return getAllLoadedItems();
@@ -2400,18 +3196,29 @@ function getTagCountsForActiveScope() {
       ? viewItems
       : viewItems.filter((it) => normalizeCategoryName(it.category) === state.activeCategory);
 
-  const counts = new Map();
+  const grouped = new Map();
   scoped.forEach((item) => {
     item.tags.forEach((tag) => {
-      counts.set(tag, (counts.get(tag) || 0) + 1);
+      const cleaned = sanitizeSingleTag(tag);
+      if (!cleaned) return;
+      const lower = cleaned.toLowerCase();
+      const existing = grouped.get(lower);
+      if (existing) {
+        existing.count += 1;
+      } else {
+        grouped.set(lower, { tag: cleaned, count: 1 });
+      }
     });
   });
 
-  return Array.from(counts.entries()).sort((a, b) => a[0].localeCompare(b[0]));
+  return Array.from(grouped.values())
+    .sort((a, b) => a.tag.localeCompare(b.tag, undefined, { sensitivity: 'base' }))
+    .map((entry) => [entry.tag, entry.count]);
 }
 
 function getFilteredItems() {
   const query = state.searchQuery.trim().toLowerCase();
+  const activeTagLower = state.activeTag ? state.activeTag.toLowerCase() : '';
   const viewItems = getItemsForActiveView();
 
   const filtered = viewItems.filter((item) => {
@@ -2421,7 +3228,10 @@ function getFilteredItems() {
     ) {
       return false;
     }
-    if (state.activeTag && !item.tags.includes(state.activeTag)) {
+    if (
+      activeTagLower &&
+      !item.tags.some((t) => String(t || '').toLowerCase() === activeTagLower)
+    ) {
       return false;
     }
     if (query) {
@@ -2446,13 +3256,203 @@ function getFilteredItems() {
    Rendering Functions
    ============================================================================ */
 
+function renderRepoStorageMeter() {
+  if (!dom.repoStorageCard) return;
+
+  if (!hasRepoConfig()) {
+    dom.repoStorageCard.hidden = true;
+    return;
+  }
+
+  dom.repoStorageCard.hidden = false;
+  const sizeKB = state.repoSizeKB;
+
+  if (sizeKB === null || !Number.isFinite(sizeKB)) {
+    dom.repoStorageText.textContent = state.repoSizeLoading ? 'Checking...' : '— / 1.5 GB';
+    dom.repoStorageBarFill.style.width = '0%';
+    dom.repoStorageBarFill.className = 'storage-bar-fill is-safe';
+    dom.repoStorageBarTrack.setAttribute('aria-valuenow', '0');
+    dom.repoStorageHint.hidden = true;
+    return;
+  }
+
+  const pct = Math.min(100, Math.max(sizeKB > 0 ? 1.5 : 0, (sizeKB / REPO_SIZE_TARGET_KB) * 100));
+  let levelClass = 'is-safe';
+  let hintText = '';
+
+  if (sizeKB > REPO_SIZE_DANGER_KB) {
+    levelClass = 'is-danger';
+    hintText = 'Getting full — consider creating Repo 2';
+  } else if (sizeKB >= REPO_SIZE_WARN_KB) {
+    levelClass = 'is-warn';
+    hintText = 'Approaching 1.5 GB soft target';
+  }
+
+  dom.repoStorageText.textContent = `${formatRepoSizeFromKB(sizeKB)} / 1.5 GB`;
+  dom.repoStorageBarFill.style.width = `${pct.toFixed(1)}%`;
+  dom.repoStorageBarFill.className = `storage-bar-fill ${levelClass}`;
+  dom.repoStorageBarTrack.setAttribute('aria-valuenow', String(Math.round(pct)));
+  dom.repoStorageBarTrack.title = `GitHub repository size: ${formatRepoSizeFromKB(
+    sizeKB
+  )} of 1.5 GB soft target`;
+
+  if (hintText) {
+    dom.repoStorageHint.textContent = hintText;
+    dom.repoStorageHint.className = `storage-meter-hint ${levelClass}`;
+    dom.repoStorageHint.hidden = false;
+  } else {
+    dom.repoStorageHint.hidden = true;
+  }
+}
+
+function closeWorkspaceSwitcher() {
+  if (!state.workspaceSwitcherOpen) return;
+  state.workspaceSwitcherOpen = false;
+  if (dom.workspaceSwitcherMenu) {
+    dom.workspaceSwitcherMenu.hidden = true;
+  }
+  if (dom.workspaceSwitcherBtn) {
+    dom.workspaceSwitcherBtn.setAttribute('aria-expanded', 'false');
+    dom.workspaceSwitcherBtn.classList.remove('is-open');
+  }
+}
+
+function toggleWorkspaceSwitcher() {
+  if (!dom.workspaceSwitcherMenu || !dom.workspaceSwitcherBtn) return;
+  const nextOpen = !state.workspaceSwitcherOpen;
+  state.workspaceSwitcherOpen = nextOpen;
+  dom.workspaceSwitcherMenu.hidden = !nextOpen;
+  dom.workspaceSwitcherBtn.setAttribute('aria-expanded', String(nextOpen));
+  dom.workspaceSwitcherBtn.classList.toggle('is-open', nextOpen);
+  if (nextOpen) {
+    renderWorkspaceSwitcher();
+  }
+}
+
+function renderWorkspaceSwitcher() {
+  if (!dom.activeWorkspaceName || !dom.workspaceSwitcherList) return;
+
+  const active = getActiveWorkspace();
+  if (!active) {
+    dom.activeWorkspaceName.textContent = 'No Workspace';
+    if (dom.activeWorkspaceModeBadge) {
+      dom.activeWorkspaceModeBadge.hidden = true;
+    }
+    dom.activeWorkspaceRepo.textContent = 'Connect a GitHub repository';
+  } else {
+    const modeCfg = WORKSPACE_MODES[normalizeWorkspaceMode(active.mode)];
+    dom.activeWorkspaceName.textContent = active.name;
+    if (dom.activeWorkspaceModeBadge) {
+      dom.activeWorkspaceModeBadge.textContent = modeCfg.badgeLabel;
+      dom.activeWorkspaceModeBadge.className = `workspace-mode-badge is-mode-${modeCfg.key}`;
+      dom.activeWorkspaceModeBadge.hidden = false;
+    }
+    dom.activeWorkspaceRepo.textContent = `${active.owner}/${active.repo}`;
+  }
+
+  dom.workspaceSwitcherList.textContent = '';
+
+  if (state.workspaces.length === 0) {
+    const emptyEl = document.createElement('div');
+    emptyEl.className = 'workspace-menu-empty';
+    emptyEl.textContent = 'No workspaces configured yet.';
+    dom.workspaceSwitcherList.appendChild(emptyEl);
+    return;
+  }
+
+  state.workspaces.forEach((ws) => {
+    const isActive = ws.id === state.activeWorkspaceId;
+    const modeCfg = WORKSPACE_MODES[normalizeWorkspaceMode(ws.mode)];
+
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = `workspace-menu-item${isActive ? ' is-active' : ''}`;
+    btn.setAttribute('role', 'option');
+    btn.setAttribute('aria-selected', String(isActive));
+
+    const info = document.createElement('div');
+    info.className = 'workspace-menu-item-info';
+
+    const topRow = document.createElement('div');
+    topRow.className = 'workspace-menu-item-top';
+
+    const nameEl = document.createElement('span');
+    nameEl.className = 'workspace-menu-item-name';
+    nameEl.textContent = ws.name;
+    topRow.appendChild(nameEl);
+
+    const badgeEl = document.createElement('span');
+    badgeEl.className = `workspace-mode-badge is-mode-${modeCfg.key}`;
+    badgeEl.textContent = modeCfg.badgeLabel;
+    topRow.appendChild(badgeEl);
+
+    const repoEl = document.createElement('div');
+    repoEl.className = 'workspace-menu-item-repo';
+    repoEl.textContent = `${ws.owner}/${ws.repo}`;
+
+    info.appendChild(topRow);
+    info.appendChild(repoEl);
+    btn.appendChild(info);
+
+    if (isActive) {
+      const checkEl = document.createElement('span');
+      checkEl.className = 'workspace-menu-check';
+      checkEl.setAttribute('aria-hidden', 'true');
+      checkEl.textContent = '✓';
+      btn.appendChild(checkEl);
+    }
+
+    btn.addEventListener('click', () => {
+      switchWorkspace(ws.id);
+    });
+
+    dom.workspaceSwitcherList.appendChild(btn);
+  });
+}
+
+async function switchWorkspace(workspaceId) {
+  closeWorkspaceSwitcher();
+  const target = state.workspaces.find((ws) => ws.id === workspaceId);
+  if (!target) return;
+
+  if (state.activeWorkspaceId === target.id && hasRepoConfig()) {
+    closeMobileSidebar();
+    return;
+  }
+
+  state.activeWorkspaceId = target.id;
+  syncActiveConfigFromWorkspace();
+  saveWorkspacesToStorage();
+
+  // Cleanly reset filters, pagination, active view, and in-memory caches for the new repo
+  state.activeView = getDefaultViewForWorkspace();
+  state.activeCategory = 'all';
+  state.activeTag = null;
+  state.searchQuery = '';
+  resetPagination();
+  if (dom.searchInput) dom.searchInput.value = '';
+  try {
+    sessionStorage.setItem(VIEW_STORAGE_KEY, state.activeView);
+  } catch {
+    // Ignore
+  }
+
+  resetInMemoryLibraryState();
+  state.repoSizeKB = readCachedRepoSize(state.config);
+  closeMobileSidebar();
+  renderAll();
+
+  await loadLibrary({ force: false, silent: true });
+}
+
 function updateSidebarRepoStatus() {
   if (!hasRepoConfig()) {
     dom.sidebarRepoName.textContent = 'Not configured';
     dom.sidebarRepoMeta.textContent = 'Connect a GitHub repo to sync';
     dom.sidebarRepoMeta.className = 'repo-card-meta';
-    dom.sidebarConfigBtn.textContent = 'Configure Connection';
+    dom.sidebarConfigBtn.textContent = 'Add Workspace';
     dom.refreshBtn.disabled = true;
+    renderRepoStorageMeter();
     return;
   }
 
@@ -2474,27 +3474,82 @@ function updateSidebarRepoStatus() {
     dom.sidebarRepoMeta.textContent = `Branch: ${state.config.branch} · Read-only`;
     dom.sidebarRepoMeta.className = 'repo-card-meta is-readonly';
   }
-  dom.sidebarConfigBtn.textContent = 'Edit Settings';
+  dom.sidebarConfigBtn.textContent = 'Manage Workspaces';
   dom.refreshBtn.disabled = state.isManifestLoading || state.loadingTypes.size > 0;
+  renderRepoStorageMeter();
 }
 
 function renderSidebarNavCounts() {
+  ensureValidActiveViewForWorkspace();
+  const mode = getActiveWorkspaceMode();
+  const modeCfg = getActiveWorkspaceModeConfig();
+  const activeWs = getActiveWorkspace();
+
   const sectionsCount = getManifestTypeCount('section');
   const pagesCount = getManifestTypeCount('page');
+  const archivesCount = getManifestTypeCount('archive');
   const totalCount = getManifestTotalCount();
 
   dom.countAllItems.textContent = String(totalCount);
   dom.countSections.textContent = String(sectionsCount);
   dom.countPages.textContent = String(pagesCount);
+  if (dom.countArchives) {
+    dom.countArchives.textContent = String(archivesCount);
+  }
+
+  // Mode-aware sidebar navigation visibility & labels
+  if (mode === 'code-both') {
+    dom.navAllItemsBtn.hidden = false;
+    dom.navSectionsBtn.hidden = false;
+    dom.navPagesBtn.hidden = false;
+    if (dom.navArchivesBtn) dom.navArchivesBtn.hidden = true;
+    if (dom.navAllItemsLabel) dom.navAllItemsLabel.textContent = 'All Items';
+    if (dom.navSectionsLabel) dom.navSectionsLabel.textContent = 'Sections';
+    if (dom.navPagesLabel) dom.navPagesLabel.textContent = 'Pages';
+  } else if (mode === 'code-sections') {
+    dom.navAllItemsBtn.hidden = true;
+    dom.navSectionsBtn.hidden = false;
+    dom.navPagesBtn.hidden = true;
+    if (dom.navArchivesBtn) dom.navArchivesBtn.hidden = true;
+    if (dom.navSectionsLabel) dom.navSectionsLabel.textContent = 'All Sections';
+  } else if (mode === 'code-pages') {
+    dom.navAllItemsBtn.hidden = true;
+    dom.navSectionsBtn.hidden = true;
+    dom.navPagesBtn.hidden = false;
+    if (dom.navArchivesBtn) dom.navArchivesBtn.hidden = true;
+    if (dom.navPagesLabel) dom.navPagesLabel.textContent = 'All Pages';
+  } else if (mode === 'zip-vault') {
+    dom.navAllItemsBtn.hidden = true;
+    dom.navSectionsBtn.hidden = true;
+    dom.navPagesBtn.hidden = true;
+    if (dom.navArchivesBtn) dom.navArchivesBtn.hidden = false;
+    if (dom.navArchivesLabel) dom.navArchivesLabel.textContent = 'All Archives';
+  }
+
+  // Mode-aware Add CTA labels
+  if (dom.navAddItemLabel) {
+    dom.navAddItemLabel.textContent = modeCfg.navAddLabel;
+  }
+  if (dom.headerAddItemLabel) {
+    dom.headerAddItemLabel.textContent = modeCfg.addLabel;
+  }
 
   dom.navAllItemsBtn.classList.toggle('is-active', state.activeView === 'all');
   dom.navSectionsBtn.classList.toggle('is-active', state.activeView === 'section');
   dom.navPagesBtn.classList.toggle('is-active', state.activeView === 'page');
+  if (dom.navArchivesBtn) {
+    dom.navArchivesBtn.classList.toggle('is-active', state.activeView === 'archive');
+  }
+
+  if (dom.topbarWorkspaceRoot) {
+    dom.topbarWorkspaceRoot.textContent = activeWs ? activeWs.name : 'Library';
+  }
 
   const viewTitleMap = {
     all: 'All Items',
-    section: 'Sections',
-    page: 'Pages',
+    section: mode === 'code-sections' ? 'All Sections' : 'Sections',
+    page: mode === 'code-pages' ? 'All Pages' : 'Pages',
+    archive: 'All Archives',
   };
   const baseLabel = viewTitleMap[state.activeView] || 'All Items';
   const contextParts = [baseLabel];
@@ -2505,12 +3560,31 @@ function renderSidebarNavCounts() {
     contextParts.push(`#${state.activeTag}`);
   }
   dom.topbarContextLabel.textContent = contextParts.join(' / ');
-  dom.workspaceTitle.textContent =
-    state.activeView === 'section'
-      ? 'UI Sections'
-      : state.activeView === 'page'
-        ? 'Full Pages'
-        : 'Code Library';
+
+  if (mode === 'zip-vault') {
+    dom.workspaceTitle.textContent = activeWs ? activeWs.name : 'ZIP / Theme Vault';
+    if (dom.librarySummaryText) {
+      dom.librarySummaryText.textContent =
+        'Store WordPress themes, plugins, HTML templates, and ZIP archives (up to 25 MB) directly in your GitHub repository.';
+    }
+    if (dom.searchInput) {
+      dom.searchInput.placeholder = 'Search archives by title...';
+    }
+  } else {
+    dom.workspaceTitle.textContent =
+      state.activeView === 'section'
+        ? 'UI Sections'
+        : state.activeView === 'page'
+          ? 'Full Pages'
+          : 'Code Library';
+    if (dom.librarySummaryText) {
+      dom.librarySummaryText.textContent =
+        'Organize reusable UI sections and full-page layouts into structured GitHub folders with on-demand loading.';
+    }
+    if (dom.searchInput) {
+      dom.searchInput.placeholder = 'Search by title...';
+    }
+  }
 }
 
 function renderCategoryFilterDropdown() {
@@ -2624,6 +3698,46 @@ function getItemFileBadges(item) {
 }
 
 function createCardFallbackPreview(item) {
+  if (item.type === 'archive') {
+    const wrap = document.createElement('div');
+    wrap.className = 'card-fallback-preview card-fallback-archive';
+
+    const top = document.createElement('div');
+    top.className = 'card-fallback-top';
+    top.textContent = 'ZIP Archive';
+
+    const filesRow = document.createElement('div');
+    filesRow.className = 'card-fallback-files';
+
+    const zipChip = document.createElement('span');
+    zipChip.className = 'card-fallback-file';
+    zipChip.textContent = item.files?.zip || 'archive.zip';
+    filesRow.appendChild(zipChip);
+
+    if (item.files?.zipSize) {
+      const sizeChip = document.createElement('span');
+      sizeChip.className = 'card-fallback-file tabular-nums';
+      sizeChip.textContent = formatFileSize(item.files.zipSize);
+      filesRow.appendChild(sizeChip);
+    }
+
+    if (item.version) {
+      const verChip = document.createElement('span');
+      verChip.className = 'card-fallback-file';
+      verChip.textContent = item.version;
+      filesRow.appendChild(verChip);
+    }
+
+    const pathEl = document.createElement('div');
+    pathEl.className = 'card-fallback-path';
+    pathEl.textContent = item.folderPath ? `${item.folderPath}/` : 'archives/';
+
+    wrap.appendChild(top);
+    wrap.appendChild(filesRow);
+    wrap.appendChild(pathEl);
+    return wrap;
+  }
+
   if (item.isLegacy && item.legacyCode) {
     const source =
       item.legacyCode.html.trim() ||
@@ -2694,6 +3808,29 @@ const cardImageObserver =
     : null;
 
 function createCardMediaBadges(item) {
+  if (item.type === 'archive') {
+    const wrap = document.createElement('div');
+    wrap.className = 'card-media-badges';
+    wrap.setAttribute('aria-hidden', 'true');
+
+    const sizeLabel = item.files?.zipSize
+      ? `ZIP · ${formatFileSize(item.files.zipSize)}`
+      : 'ZIP';
+    const zipPill = document.createElement('span');
+    zipPill.className = 'card-media-badge card-media-badge-zip tabular-nums';
+    zipPill.textContent = sizeLabel;
+    wrap.appendChild(zipPill);
+
+    if (item.version) {
+      const verPill = document.createElement('span');
+      verPill.className = 'card-media-badge card-media-badge-version';
+      verPill.textContent = item.version;
+      wrap.appendChild(verPill);
+    }
+
+    return wrap;
+  }
+
   const langs = getItemFileBadges(item);
   if (langs.length === 0) return null;
 
@@ -2756,15 +3893,64 @@ function mountCardThumbnailImage(previewBtn, item, resolvedUrl) {
   img.src = resolvedUrl;
 }
 
+function setArchiveDownloadButtonBusy(btn, busy) {
+  if (!btn) return;
+  btn.disabled = busy;
+  btn.classList.toggle('is-downloading', busy);
+  const spinner = btn.querySelector('.btn-spinner');
+  const icon = btn.querySelector('.download-icon');
+  const label = btn.querySelector('.btn-label');
+  if (spinner) spinner.hidden = !busy;
+  if (icon) icon.hidden = busy;
+  if (label) {
+    label.textContent = busy ? 'Downloading...' : 'Download ZIP';
+  }
+}
+
+async function triggerArchiveDownload(item, triggerBtn = null) {
+  if (!item || item.type !== 'archive') return;
+  if (!item.folderPath || !item.files?.zip) {
+    showToast('ZIP file missing', 'This archive does not have a ZIP file attached.', 'warning');
+    return;
+  }
+  if (state.downloadingItemIds.has(item.id)) return;
+
+  state.downloadingItemIds.add(item.id);
+  setArchiveDownloadButtonBusy(triggerBtn, true);
+  if (state.viewingItemId === item.id && dom.archiveDetailDownloadBtn && dom.archiveDetailDownloadBtn !== triggerBtn) {
+    setArchiveDownloadButtonBusy(dom.archiveDetailDownloadBtn, true);
+  }
+
+  try {
+    const filePath = `${item.folderPath}/${item.files.zip}`;
+    await downloadPrivateGitHubFile(state.config, filePath, item.files.zip);
+    showToast('Download started', `Downloaded ${item.files.zip}.`, 'success', 3000);
+  } catch (err) {
+    showToast('Download failed', err.message || 'Could not download ZIP archive.', 'error', 6000);
+  } finally {
+    state.downloadingItemIds.delete(item.id);
+    setArchiveDownloadButtonBusy(triggerBtn, false);
+    if (state.viewingItemId === item.id && dom.archiveDetailDownloadBtn && dom.archiveDetailDownloadBtn !== triggerBtn) {
+      setArchiveDownloadButtonBusy(dom.archiveDetailDownloadBtn, false);
+    }
+  }
+}
+
 function buildItemCard(item) {
   const isPage = item.type === 'page';
+  const isArchive = item.type === 'archive';
   const card = document.createElement('article');
-  card.className = `section-card${isPage ? ' section-card--page' : ''}`;
+  card.className = `section-card${isPage ? ' section-card--page' : ''}${
+    isArchive ? ' section-card--archive' : ''
+  }`;
 
   const previewBtn = document.createElement('button');
   previewBtn.type = 'button';
   previewBtn.className = 'card-preview-trigger';
-  previewBtn.setAttribute('aria-label', `View code for ${item.title}`);
+  previewBtn.setAttribute(
+    'aria-label',
+    isArchive ? `View details for ${item.title}` : `View code for ${item.title}`
+  );
   previewBtn.addEventListener('click', () => openViewerModal(item.id));
 
   const hasImage = Boolean(getItemImageRepoPath(item) || item.legacyImageUrl);
@@ -2811,6 +3997,10 @@ function buildItemCard(item) {
     }
   } else {
     previewBtn.appendChild(createCardFallbackPreview(item));
+    if (isArchive) {
+      const mediaBadges = createCardMediaBadges(item);
+      if (mediaBadges) previewBtn.appendChild(mediaBadges);
+    }
   }
 
   const body = document.createElement('div');
@@ -2820,7 +4010,9 @@ function buildItemCard(item) {
   badgesRow.className = 'card-badges-row';
 
   const typeBadge = document.createElement('span');
-  typeBadge.className = `item-badge ${isPage ? 'item-badge-page' : 'item-badge-section'}`;
+  typeBadge.className = `item-badge ${
+    isArchive ? 'item-badge-archive' : isPage ? 'item-badge-page' : 'item-badge-section'
+  }`;
   typeBadge.textContent = INDEX_TYPES[item.type]?.label || 'Section';
   badgesRow.appendChild(typeBadge);
 
@@ -2828,6 +4020,13 @@ function buildItemCard(item) {
   catBadge.className = 'item-badge item-badge-category';
   catBadge.textContent = normalizeCategoryName(item.category);
   badgesRow.appendChild(catBadge);
+
+  if (isArchive && item.version) {
+    const verBadge = document.createElement('span');
+    verBadge.className = 'item-badge item-badge-version';
+    verBadge.textContent = item.version;
+    badgesRow.appendChild(verBadge);
+  }
 
   body.appendChild(badgesRow);
 
@@ -2841,17 +4040,31 @@ function buildItemCard(item) {
   const metaLine = document.createElement('div');
   metaLine.className = 'card-meta-line';
 
-  const langs = getItemFileBadges(item);
-  if (langs.length > 0) {
-    const langsSpan = document.createElement('span');
-    langsSpan.className = 'card-meta-langs';
-    langsSpan.textContent = langs.join(' / ');
-    metaLine.appendChild(langsSpan);
+  if (isArchive) {
+    if (item.files?.zip) {
+      const zipNameSpan = document.createElement('span');
+      zipNameSpan.className = 'card-meta-langs';
+      zipNameSpan.textContent = item.files.zip;
+      metaLine.appendChild(zipNameSpan);
 
-    const sep = document.createElement('span');
-    sep.setAttribute('aria-hidden', 'true');
-    sep.textContent = '·';
-    metaLine.appendChild(sep);
+      const sep = document.createElement('span');
+      sep.setAttribute('aria-hidden', 'true');
+      sep.textContent = '·';
+      metaLine.appendChild(sep);
+    }
+  } else {
+    const langs = getItemFileBadges(item);
+    if (langs.length > 0) {
+      const langsSpan = document.createElement('span');
+      langsSpan.className = 'card-meta-langs';
+      langsSpan.textContent = langs.join(' / ');
+      metaLine.appendChild(langsSpan);
+
+      const sep = document.createElement('span');
+      sep.setAttribute('aria-hidden', 'true');
+      sep.textContent = '·';
+      metaLine.appendChild(sep);
+    }
   }
 
   const dateSpan = document.createElement('span');
@@ -2887,11 +4100,36 @@ function buildItemCard(item) {
   const footer = document.createElement('div');
   footer.className = 'card-footer';
 
+  const leftActions = document.createElement('div');
+  leftActions.className = 'card-footer-actions';
+
   const viewBtn = document.createElement('button');
   viewBtn.type = 'button';
   viewBtn.className = 'card-action-link card-action-primary';
-  viewBtn.textContent = 'View Code';
+  viewBtn.textContent = isArchive ? 'View Details' : 'View Code';
   viewBtn.addEventListener('click', () => openViewerModal(item.id));
+  leftActions.appendChild(viewBtn);
+
+  if (isArchive) {
+    const dlBtn = document.createElement('button');
+    dlBtn.type = 'button';
+    dlBtn.className = 'card-action-link card-action-download';
+    dlBtn.disabled = !item.files?.zip || state.downloadingItemIds.has(item.id);
+
+    const spinner = document.createElement('span');
+    spinner.className = 'btn-spinner';
+    spinner.setAttribute('aria-hidden', 'true');
+    spinner.hidden = !state.downloadingItemIds.has(item.id);
+
+    const dlLabel = document.createElement('span');
+    dlLabel.className = 'btn-label';
+    dlLabel.textContent = state.downloadingItemIds.has(item.id) ? 'Downloading...' : 'Download ZIP';
+
+    dlBtn.appendChild(spinner);
+    dlBtn.appendChild(dlLabel);
+    dlBtn.addEventListener('click', () => triggerArchiveDownload(item, dlBtn));
+    leftActions.appendChild(dlBtn);
+  }
 
   const rightActions = document.createElement('div');
   rightActions.className = 'card-footer-actions';
@@ -2911,7 +4149,7 @@ function buildItemCard(item) {
   rightActions.appendChild(editBtn);
   rightActions.appendChild(deleteBtn);
 
-  footer.appendChild(viewBtn);
+  footer.appendChild(leftActions);
   footer.appendChild(rightActions);
 
   card.appendChild(previewBtn);
@@ -2921,14 +4159,83 @@ function buildItemCard(item) {
   return card;
 }
 
+function resetPagination() {
+  state.visibleCount = state.pageSize;
+}
+
+function getActiveUnitLabels() {
+  const mode = getActiveWorkspaceMode();
+  const isVault = mode === 'zip-vault';
+  const unitSingular = isVault
+    ? 'archive'
+    : state.activeView === 'section'
+      ? 'section'
+      : state.activeView === 'page'
+        ? 'page'
+        : 'item';
+  return { unitSingular, unitPlural: `${unitSingular}s` };
+}
+
+function updatePaginationFooter(shownCount, totalCount) {
+  if (!dom.paginationFooter || !dom.paginationCounterText || !dom.loadMoreBtn) return;
+
+  if (totalCount <= shownCount || totalCount === 0) {
+    dom.paginationFooter.hidden = true;
+    return;
+  }
+
+  const { unitSingular, unitPlural } = getActiveUnitLabels();
+  const remaining = totalCount - shownCount;
+  const nextBatchSize = Math.min(state.pageSize, remaining);
+
+  dom.paginationCounterText.textContent = `Showing ${shownCount} of ${totalCount} ${
+    totalCount === 1 ? unitSingular : unitPlural
+  }`;
+  dom.loadMoreBtn.textContent = `Load More (+${nextBatchSize})`;
+  dom.paginationFooter.hidden = false;
+}
+
+function handleLoadMore() {
+  const filtered = getFilteredItems();
+  const currentlyShown = dom.sectionsGrid.children.length;
+  if (currentlyShown >= filtered.length) {
+    updatePaginationFooter(currentlyShown, filtered.length);
+    return;
+  }
+
+  const nextVisibleCount = Math.min(filtered.length, currentlyShown + state.pageSize);
+  state.visibleCount = nextVisibleCount;
+
+  const nextBatch = filtered.slice(currentlyShown, nextVisibleCount);
+  const fragment = document.createDocumentFragment();
+  nextBatch.forEach((item) => {
+    fragment.appendChild(buildItemCard(item));
+  });
+  // Append smoothly without clearing existing cards or jumping scroll position
+  dom.sectionsGrid.appendChild(fragment);
+  updatePaginationFooter(dom.sectionsGrid.children.length, filtered.length);
+}
+
+function setPageSize(nextSize) {
+  const validSize = savePageSize(nextSize);
+  state.pageSize = validSize;
+  resetPagination();
+  if (dom.pageSizeSelect) {
+    dom.pageSizeSelect.value = String(validSize);
+  }
+  renderAll();
+}
+
 function renderAll() {
+  renderWorkspaceSwitcher();
   updateSidebarRepoStatus();
   renderSyncStatusBadge();
   renderCategoryFilterDropdown();
   renderTagFilters();
   renderSidebarNavCounts();
   dom.clearSearchBtn.hidden = state.searchQuery.length === 0;
-  dom.migrationBanner.hidden = !hasRepoConfig() || !state.isLegacyManifest;
+  dom.migrationBanner.hidden =
+    !hasRepoConfig() || !state.isLegacyManifest || getActiveWorkspaceMode() === 'zip-vault';
 
   if (!hasRepoConfig()) {
     cardImageObserver?.disconnect();
@@ -2936,6 +4243,7 @@ function renderAll() {
     dom.emptyLibraryState.hidden = true;
     dom.loadingGrid.hidden = true;
     dom.sectionsGrid.hidden = true;
+    if (dom.paginationFooter) dom.paginationFooter.hidden = true;
     dom.resultsCountText.textContent = 'Not connected';
     return;
   }
@@ -2947,12 +4255,15 @@ function renderAll() {
     dom.loadingGrid.hidden = false;
     dom.emptyLibraryState.hidden = true;
     dom.sectionsGrid.hidden = true;
+    if (dom.paginationFooter) dom.paginationFooter.hidden = true;
     dom.resultsCountText.textContent = 'Loading...';
     return;
   }
 
   dom.loadingGrid.hidden = true;
 
+  const mode = getActiveWorkspaceMode();
+  const isVault = mode === 'zip-vault';
   const filtered = getFilteredItems();
   const totalInView = getItemsForActiveView().length;
   const totalAll = getManifestTotalCount();
@@ -2960,40 +4271,81 @@ function renderAll() {
     state.searchQuery.trim() || state.activeCategory !== 'all' || state.activeTag
   );
 
+  const { unitSingular, unitPlural } = getActiveUnitLabels();
+
   if (hasActiveFilter) {
     dom.resultsCountText.textContent = `${filtered.length} of ${totalInView} ${
-      totalInView === 1 ? 'item' : 'items'
+      totalInView === 1 ? unitSingular : unitPlural
     }`;
   } else {
-    dom.resultsCountText.textContent = `${totalInView} ${totalInView === 1 ? 'item' : 'items'}`;
+    dom.resultsCountText.textContent = `${totalInView} ${
+      totalInView === 1 ? unitSingular : unitPlural
+    }`;
   }
 
   if (filtered.length === 0) {
     cardImageObserver?.disconnect();
     dom.sectionsGrid.hidden = true;
+    if (dom.paginationFooter) dom.paginationFooter.hidden = true;
     dom.emptyLibraryState.hidden = false;
 
     if (totalAll === 0) {
-      dom.emptyStateTitle.textContent = 'Your code library is empty';
-      dom.emptyStateDesc.textContent =
-        'Add your first section or page to create its folder, type index, and v2 manifest on GitHub.';
-      dom.emptyPrimaryActionBtn.textContent = 'Add First Item';
+      if (isVault) {
+        dom.emptyStateTitle.textContent = 'Your ZIP vault is empty';
+        dom.emptyStateDesc.textContent =
+          'Upload your first theme, plugin, or template .zip archive (up to 25 MB) to create archives/index.json on GitHub.';
+        dom.emptyPrimaryActionBtn.textContent = 'Add First Archive';
+      } else if (mode === 'code-sections') {
+        dom.emptyStateTitle.textContent = 'No sections saved yet';
+        dom.emptyStateDesc.textContent =
+          'Add your first reusable UI section to store it under sections/index.json on GitHub.';
+        dom.emptyPrimaryActionBtn.textContent = 'Add First Section';
+      } else if (mode === 'code-pages') {
+        dom.emptyStateTitle.textContent = 'No pages saved yet';
+        dom.emptyStateDesc.textContent =
+          'Add your first full-page template to store it under pages/index.json on GitHub.';
+        dom.emptyPrimaryActionBtn.textContent = 'Add First Page';
+      } else {
+        dom.emptyStateTitle.textContent = 'Your code library is empty';
+        dom.emptyStateDesc.textContent =
+          'Add your first section or page to create its folder, type index, and v2 manifest on GitHub.';
+        dom.emptyPrimaryActionBtn.textContent = 'Add First Item';
+      }
       dom.emptyPrimaryActionBtn.hidden = false;
       dom.emptyResetFiltersBtn.hidden = true;
     } else if (totalInView === 0) {
-      const label = state.activeView === 'page' ? 'pages' : 'sections';
+      const label =
+        state.activeView === 'archive'
+          ? 'archives'
+          : state.activeView === 'page'
+            ? 'pages'
+            : 'sections';
       dom.emptyStateTitle.textContent = `No ${label} saved yet`;
       dom.emptyStateDesc.textContent = `Add a new ${
-        state.activeView === 'page' ? 'Page' : 'Section'
+        state.activeView === 'archive'
+          ? 'ZIP Archive'
+          : state.activeView === 'page'
+            ? 'Page'
+            : 'Section'
       } to store it under ${
-        state.activeView === 'page' ? 'pages/index.json' : 'sections/index.json'
+        state.activeView === 'archive'
+          ? 'archives/index.json'
+          : state.activeView === 'page'
+            ? 'pages/index.json'
+            : 'sections/index.json'
       }.`;
       dom.emptyPrimaryActionBtn.textContent =
-        state.activeView === 'page' ? 'Add First Page' : 'Add First Section';
+        state.activeView === 'archive'
+          ? 'Add First Archive'
+          : state.activeView === 'page'
+            ? 'Add First Page'
+            : 'Add First Section';
       dom.emptyPrimaryActionBtn.hidden = false;
       dom.emptyResetFiltersBtn.hidden = true;
     } else {
-      dom.emptyStateTitle.textContent = 'No matching items found';
+      dom.emptyStateTitle.textContent = isVault
+        ? 'No matching archives found'
+        : 'No matching items found';
       dom.emptyStateDesc.textContent =
         'Try adjusting your search query, category filter, or active tag.';
       dom.emptyPrimaryActionBtn.hidden = true;
@@ -3007,17 +4359,20 @@ function renderAll() {
   cardImageObserver?.disconnect();
   dom.sectionsGrid.textContent = '';
 
+  const visibleItems = filtered.slice(0, Math.max(state.pageSize, state.visibleCount));
   const fragment = document.createDocumentFragment();
-  filtered.forEach((item) => {
+  visibleItems.forEach((item) => {
     fragment.appendChild(buildItemCard(item));
   });
   dom.sectionsGrid.appendChild(fragment);
+  updatePaginationFooter(visibleItems.length, filtered.length);
 }
 
 async function setActiveView(view) {
   state.activeView = view;
   state.activeCategory = 'all';
   state.activeTag = null;
+  resetPagination();
   try {
     sessionStorage.setItem(VIEW_STORAGE_KEY, view);
   } catch {
@@ -3038,6 +4393,7 @@ async function setActiveView(view) {
 
 function toggleTagFilter(tag) {
   state.activeTag = state.activeTag === tag ? null : tag;
+  resetPagination();
   closeMobileSidebar();
   renderAll();
 }
@@ -3046,6 +4402,7 @@ function resetFilters() {
   state.searchQuery = '';
   state.activeCategory = 'all';
   state.activeTag = null;
+  resetPagination();
   dom.searchInput.value = '';
   renderAll();
 }
@@ -3054,29 +4411,89 @@ function resetFilters() {
    Modal Helpers & Mobile Sidebar
    ============================================================================ */
 
-function openModal(modalEl) {
-  modalEl.hidden = false;
-  document.body.classList.add('modal-open');
-}
+let activePreviewResizeCleanup = null;
 
-function closeModal(modalEl) {
-  modalEl.hidden = true;
+function syncBodyScrollLock() {
   const anyOpen = Array.from(
     document.querySelectorAll('.modal-overlay, .lightbox-overlay')
   ).some((overlay) => !overlay.hidden);
-  if (!anyOpen) {
-    document.body.classList.remove('modal-open');
+  document.body.classList.toggle('modal-open', anyOpen);
+}
+
+function openModal(modalEl) {
+  if (!modalEl) return;
+  modalEl.hidden = false;
+  modalEl.classList.add('is-open');
+  syncBodyScrollLock();
+}
+
+function closeModal(modalEl, { deferScrollUnlock = false } = {}) {
+  if (!modalEl) return;
+  if (modalEl === dom.sectionFormModal && sectionTagCombobox) {
+    sectionTagCombobox.close();
+  }
+  modalEl.hidden = true;
+  modalEl.classList.remove('is-open');
+  if (!deferScrollUnlock) {
+    syncBodyScrollLock();
+  }
+}
+
+/**
+ * Centralized cleanup for all Detail / View modals (View Code + View ZIP Archive)
+ * and their nested overlays (Image Zoom Lightbox, Fullscreen mode, Live Preview Blob URL,
+ * and active preview resize drag listeners).
+ */
+function closeAllViewModals({ preserveScrollLock = false } = {}) {
+  if (typeof activePreviewResizeCleanup === 'function') {
+    activePreviewResizeCleanup();
+  }
+
+  // Close nested full-size image lightbox if open
+  if (dom.imageLightboxModal) {
+    dom.imageLightboxModal.hidden = true;
+    dom.imageLightboxModal.classList.remove('is-open');
+  }
+  if (dom.lightboxImage) {
+    dom.lightboxImage.src = '';
+  }
+
+  // Revoke any temporary Live Preview Blob URL and clear preview errors/loaders
+  cleanupLivePreview();
+
+  // Reset fullscreen state & modal mode classes
+  setViewerFullscreen(false);
+  if (dom.viewerDialog) {
+    dom.viewerDialog.classList.remove('is-preview-mode', 'is-archive-mode');
+  }
+
+  // Clear viewer item state
+  state.viewingItemId = null;
+  state.viewerLoadedCode = null;
+  state.viewerArchiveNotes = '';
+  state.isLoadingArchiveNotes = false;
+
+  // Close the shared View Code / View ZIP Archive modal
+  if (dom.viewerModal) {
+    dom.viewerModal.hidden = true;
+    dom.viewerModal.classList.remove('is-open', 'is-viewer-fullscreen');
+  }
+
+  if (!preserveScrollLock) {
+    syncBodyScrollLock();
   }
 }
 
 function closeAllModals() {
+  if (sectionTagCombobox) {
+    sectionTagCombobox.close();
+  }
+  closeAllViewModals({ preserveScrollLock: true });
   document.querySelectorAll('.modal-overlay, .lightbox-overlay').forEach((overlay) => {
     overlay.hidden = true;
+    overlay.classList.remove('is-open');
   });
-  if (dom.lightboxImage) {
-    dom.lightboxImage.src = '';
-  }
-  document.body.classList.remove('modal-open');
+  syncBodyScrollLock();
 }
 
 function openMobileSidebar() {
@@ -3090,20 +4507,327 @@ function closeMobileSidebar() {
 }
 
 /* ============================================================================
-   GitHub Settings Modal Logic
+   Multi-Repository Workspace Manager Modal (Add, Edit, PAT Reuse, Backup)
    ============================================================================ */
 
-function openSettingsModal() {
-  closeMobileSidebar();
-  dom.ghOwner.value = state.config.owner;
-  dom.ghRepo.value = state.config.repo;
-  dom.ghBranch.value = state.config.branch || 'main';
-  dom.ghToken.value = state.config.token;
-  dom.ghToken.type = 'password';
-  dom.toggleTokenVisibilityBtn.textContent = 'Show';
+function updateReusePatVisibility() {
+  if (!dom.reusePatBox || !dom.reusePatCheckbox || !dom.reusePatLabel) return;
+  const ownerVal = dom.ghOwner.value.trim();
+  const editingId = dom.editingWorkspaceId.value.trim() || null;
+  const match = findSavedTokenForOwner(ownerVal, editingId);
+
+  if (!match) {
+    dom.reusePatBox.hidden = true;
+    dom.reusePatCheckbox.checked = false;
+    dom.ghToken.disabled = false;
+    if (dom.ghTokenFieldWrap) dom.ghTokenFieldWrap.classList.remove('is-reused');
+    return;
+  }
+
+  dom.reusePatBox.hidden = false;
+  dom.reusePatLabel.textContent = `Reuse saved PAT from ${match.owner} (${match.name})`;
+
+  // Auto-check for new workspaces if the user hasn't typed a separate PAT yet
+  if (!editingId && !dom.ghToken.value.trim()) {
+    dom.reusePatCheckbox.checked = true;
+  }
+
+  const reusing = dom.reusePatCheckbox.checked;
+  dom.ghToken.disabled = reusing;
+  if (dom.ghTokenFieldWrap) {
+    dom.ghTokenFieldWrap.classList.toggle('is-reused', reusing);
+  }
+}
+
+function getEffectiveFormToken() {
+  if (dom.reusePatCheckbox && !dom.reusePatBox.hidden && dom.reusePatCheckbox.checked) {
+    const editingId = dom.editingWorkspaceId.value.trim() || null;
+    const match = findSavedTokenForOwner(dom.ghOwner.value.trim(), editingId);
+    if (match?.token) {
+      return match.token;
+    }
+  }
+  return dom.ghToken.value.trim();
+}
+
+function renderWorkspaceManagerList() {
+  if (!dom.workspaceManagerList) return;
+  dom.workspaceManagerList.textContent = '';
+
+  if (state.workspaces.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'wm-empty-list';
+    empty.textContent = 'No workspaces saved yet. Fill out the form to connect your first GitHub repository.';
+    dom.workspaceManagerList.appendChild(empty);
+    return;
+  }
+
+  state.workspaces.forEach((ws) => {
+    const isActive = ws.id === state.activeWorkspaceId;
+    const isSelected = ws.id === state.editingWorkspaceId;
+    const modeCfg = WORKSPACE_MODES[normalizeWorkspaceMode(ws.mode)];
+
+    const row = document.createElement('div');
+    row.className = `wm-list-item${isSelected ? ' is-selected' : ''}${isActive ? ' is-active-ws' : ''}`;
+    row.setAttribute('role', 'listitem');
+
+    const mainBtn = document.createElement('button');
+    mainBtn.type = 'button';
+    mainBtn.className = 'wm-list-item-btn';
+    mainBtn.addEventListener('click', () => {
+      loadWorkspaceIntoForm(ws.id);
+    });
+
+    const top = document.createElement('div');
+    top.className = 'wm-list-item-top';
+
+    const nameSpan = document.createElement('span');
+    nameSpan.className = 'wm-list-item-name';
+    nameSpan.textContent = ws.name;
+    top.appendChild(nameSpan);
+
+    const badgeSpan = document.createElement('span');
+    badgeSpan.className = `workspace-mode-badge is-mode-${modeCfg.key}`;
+    badgeSpan.textContent = modeCfg.badgeLabel;
+    top.appendChild(badgeSpan);
+
+    const sub = document.createElement('div');
+    sub.className = 'wm-list-item-repo';
+    sub.textContent = `${ws.owner}/${ws.repo} · ${ws.branch}`;
+
+    mainBtn.appendChild(top);
+    mainBtn.appendChild(sub);
+    row.appendChild(mainBtn);
+
+    const actions = document.createElement('div');
+    actions.className = 'wm-list-item-actions';
+
+    if (isActive) {
+      const activePill = document.createElement('span');
+      activePill.className = 'wm-active-pill';
+      activePill.textContent = 'Active';
+      actions.appendChild(activePill);
+    } else {
+      const switchBtn = document.createElement('button');
+      switchBtn.type = 'button';
+      switchBtn.className = 'text-btn wm-switch-btn';
+      switchBtn.textContent = 'Switch';
+      switchBtn.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        closeModal(dom.settingsModal);
+        await switchWorkspace(ws.id);
+      });
+      actions.appendChild(switchBtn);
+    }
+
+    row.appendChild(actions);
+    dom.workspaceManagerList.appendChild(row);
+  });
+}
+
+function setTokenVisibility(visible) {
+  const show = Boolean(visible);
+  if (dom.ghToken) {
+    dom.ghToken.type = show ? 'text' : 'password';
+  }
+  if (dom.toggleTokenVisibilityBtn) {
+    const label = show ? 'Hide token' : 'Show token';
+    dom.toggleTokenVisibilityBtn.setAttribute('aria-label', label);
+    dom.toggleTokenVisibilityBtn.setAttribute('title', label);
+    dom.toggleTokenVisibilityBtn.setAttribute('aria-pressed', String(show));
+    const eyeOpen = dom.toggleTokenVisibilityBtn.querySelector('.icon-eye-open');
+    const eyeClosed = dom.toggleTokenVisibilityBtn.querySelector('.icon-eye-closed');
+    if (eyeOpen) eyeOpen.hidden = show;
+    if (eyeClosed) eyeClosed.hidden = !show;
+  }
+}
+
+async function refreshBrowserCacheStats() {
+  if (!dom.cacheLocalStorageSize || !dom.cacheIndexedDbSize || !dom.cacheTotalSize) return;
+
+  dom.cacheLocalStorageSize.textContent = 'Calculating...';
+  dom.cacheIndexedDbSize.textContent = 'Calculating...';
+  dom.cacheTotalSize.textContent = 'Calculating...';
+
+  const localBytes = calculateLocalStorageCacheBytes();
+  const idbStats = await idbGetAllImageStats();
+  const totalBytes = localBytes + idbStats.bytes;
+
+  dom.cacheLocalStorageSize.textContent = formatCacheBytes(localBytes);
+  const thumbUnit = idbStats.count === 1 ? 'thumbnail' : 'thumbnails';
+  dom.cacheIndexedDbSize.textContent = `${formatCacheBytes(idbStats.bytes)} · ${idbStats.count} ${thumbUnit}`;
+  dom.cacheTotalSize.textContent = formatCacheBytes(totalBytes);
+}
+
+function openCacheConfirmModal(action) {
+  if (!dom.cacheConfirmModal || !dom.cacheConfirmTitle || !dom.cacheConfirmMessage || !dom.confirmCacheActionBtn) {
+    return;
+  }
+  state.pendingCacheAction = action;
+  const isWipe = action === 'wipe-all';
+
+  if (isWipe) {
+    dom.cacheConfirmTitle.textContent = 'Wipe All Data & Sign Out';
+    dom.cacheConfirmMessage.textContent =
+      'This will permanently erase all saved GitHub workspaces, Personal Access Tokens (PATs), cached metadata, and IndexedDB thumbnails from this browser and return ShelfCode to the fresh setup screen. Your GitHub repositories are NOT affected.';
+    dom.confirmCacheActionBtn.className = 'btn btn-danger';
+    if (dom.confirmCacheActionLabel) dom.confirmCacheActionLabel.textContent = 'Wipe All & Sign Out';
+  } else {
+    dom.cacheConfirmTitle.textContent = 'Clear Browser Cache';
+    dom.cacheConfirmMessage.textContent =
+      'This will delete cached JSON metadata and IndexedDB preview thumbnails to free local disk space. All saved workspaces, PAT tokens, page size preference, and theme remain completely intact.';
+    dom.confirmCacheActionBtn.className = 'btn btn-primary';
+    if (dom.confirmCacheActionLabel) dom.confirmCacheActionLabel.textContent = 'Clear Cache Only';
+  }
+
+  openModal(dom.cacheConfirmModal);
+}
+
+async function handleConfirmCacheAction() {
+  const action = state.pendingCacheAction;
+  if (!action || state.isSaving) return;
+
+  const spinner = dom.confirmCacheActionBtn?.querySelector('.btn-spinner');
+  if (dom.confirmCacheActionBtn) dom.confirmCacheActionBtn.disabled = true;
+  if (spinner) spinner.hidden = false;
+
+  try {
+    if (action === 'clear-cache') {
+      clearAllLocalStorageMetadataCache();
+      clearSessionCaches({ includeIndexedDB: false });
+      await idbClearAllImages();
+      state.repoSizeKB = null;
+
+      closeModal(dom.cacheConfirmModal);
+      state.pendingCacheAction = null;
+      await refreshBrowserCacheStats();
+
+      showToast(
+        'Browser cache cleared',
+        'Freed local metadata and thumbnail caches. Your workspaces and tokens are untouched.',
+        'success'
+      );
+
+      if (hasRepoConfig()) {
+        await loadLibrary({ force: true, silent: false });
+        refreshBrowserCacheStats();
+      }
+    } else if (action === 'wipe-all') {
+      clearAllLocalStorageMetadataCache();
+      clearSessionCaches({ includeIndexedDB: false });
+      await idbClearAllImages();
+
+      try {
+        localStorage.removeItem(WORKSPACES_STORAGE_KEY);
+        localStorage.removeItem(ACTIVE_WORKSPACE_STORAGE_KEY);
+        localStorage.removeItem(STORAGE_KEY);
+        sessionStorage.removeItem(VIEW_STORAGE_KEY);
+      } catch {
+        // Ignore storage errors
+      }
+
+      state.workspaces = [];
+      state.activeWorkspaceId = null;
+      state.editingWorkspaceId = null;
+      state.config = { owner: '', repo: '', branch: 'main', token: '' };
+      state.repoSizeKB = null;
+      state.activeView = 'all';
+      state.activeCategory = 'all';
+      state.activeTag = null;
+      state.searchQuery = '';
+      resetPagination();
+      if (dom.searchInput) dom.searchInput.value = '';
+      resetInMemoryLibraryState();
+      hideErrorBanner();
+
+      state.pendingCacheAction = null;
+      closeAllModals();
+      resetWorkspaceForm();
+      renderAll();
+
+      showToast(
+        'Browser data wiped',
+        'Removed all local workspaces, PAT tokens, and caches from this browser.',
+        'info',
+        5000
+      );
+    }
+  } finally {
+    if (dom.confirmCacheActionBtn) dom.confirmCacheActionBtn.disabled = false;
+    if (spinner) spinner.hidden = true;
+  }
+}
+
+function resetWorkspaceForm() {
+  state.editingWorkspaceId = null;
+  dom.editingWorkspaceId.value = '';
+  dom.wmFormTitle.textContent = 'Add Workspace';
+  dom.wmFormHint.textContent = 'Connect a public or private GitHub repository';
+  dom.saveSettingsBtn.textContent = 'Save Workspace';
+  dom.clearSettingsBtn.hidden = true;
+
+  dom.wsName.value = '';
+  dom.wsMode.value = 'code-both';
+  dom.ghOwner.value = '';
+  dom.ghRepo.value = '';
+  dom.ghBranch.value = 'main';
+  dom.ghToken.value = '';
+  dom.ghToken.disabled = false;
+  setTokenVisibility(false);
+  if (dom.reusePatCheckbox) dom.reusePatCheckbox.checked = false;
+  if (dom.reusePatBox) dom.reusePatBox.hidden = true;
   dom.connectionTestResult.hidden = true;
+
+  renderWorkspaceManagerList();
+}
+
+function loadWorkspaceIntoForm(workspaceId) {
+  const ws = state.workspaces.find((w) => w.id === workspaceId);
+  if (!ws) {
+    resetWorkspaceForm();
+    return;
+  }
+
+  state.editingWorkspaceId = ws.id;
+  dom.editingWorkspaceId.value = ws.id;
+  dom.wmFormTitle.textContent = `Edit "${ws.name}"`;
+  dom.wmFormHint.textContent = `${ws.owner}/${ws.repo} (${ws.branch})`;
+  dom.saveSettingsBtn.textContent = 'Update Workspace';
+  dom.clearSettingsBtn.hidden = false;
+
+  dom.wsName.value = ws.name;
+  dom.wsMode.value = normalizeWorkspaceMode(ws.mode);
+  dom.ghOwner.value = ws.owner;
+  dom.ghRepo.value = ws.repo;
+  dom.ghBranch.value = ws.branch || 'main';
+  dom.ghToken.value = ws.token || '';
+  dom.ghToken.disabled = false;
+  setTokenVisibility(false);
+  if (dom.reusePatCheckbox) dom.reusePatCheckbox.checked = false;
+  dom.connectionTestResult.hidden = true;
+
+  updateReusePatVisibility();
+  renderWorkspaceManagerList();
+}
+
+function openWorkspaceManagerModal({ mode = 'active' } = {}) {
+  closeMobileSidebar();
+  closeWorkspaceSwitcher();
+  closeAllViewModals({ preserveScrollLock: true });
+
+  if (mode === 'new' || state.workspaces.length === 0) {
+    resetWorkspaceForm();
+  } else {
+    loadWorkspaceIntoForm(state.activeWorkspaceId || state.workspaces[0].id);
+  }
+
   openModal(dom.settingsModal);
-  dom.ghOwner.focus();
+  refreshBrowserCacheStats();
+  dom.wsName.focus();
+}
+
+function openSettingsModal() {
+  openWorkspaceManagerModal({ mode: 'active' });
 }
 
 function showConnectionTestFeedback(message, statusClass) {
@@ -3117,7 +4841,7 @@ async function handleTestConnection() {
     owner: dom.ghOwner.value,
     repo: dom.ghRepo.value,
     branch: dom.ghBranch.value,
-    token: dom.ghToken.value,
+    token: getEffectiveFormToken(),
   });
 
   dom.ghOwner.value = candidate.owner;
@@ -3134,14 +4858,17 @@ async function handleTestConnection() {
 
   try {
     const info = await testGitHubConnection(candidate);
+    const sizeNote = Number.isFinite(info.sizeKB)
+      ? ` · Size: ${formatRepoSizeFromKB(info.sizeKB)}`
+      : '';
     if (candidate.token && !info.canPush) {
       showConnectionTestFeedback(
-        `Connected to ${info.fullName}, but this token does not appear to have push access. Check "Contents: Read and write" permissions.`,
+        `Connected to ${info.fullName}${sizeNote}, but this token does not appear to have push access. Check "Contents: Read and write" permissions.`,
         'is-warning'
       );
     } else if (!candidate.token) {
       showConnectionTestFeedback(
-        `Connected to public repo ${info.fullName} (branch "${candidate.branch}") in read-only mode. Add a PAT to save changes.`,
+        `Connected to public repo ${info.fullName} (branch "${candidate.branch}"${sizeNote}) in read-only mode. Add a PAT to save changes.`,
         'is-warning'
       );
     } else if (info.isEmptyRepo) {
@@ -3151,7 +4878,7 @@ async function handleTestConnection() {
       );
     } else {
       showConnectionTestFeedback(
-        `Connected to ${info.fullName} (branch "${candidate.branch}") with read & write access.`,
+        `Connected to ${info.fullName} (branch "${candidate.branch}"${sizeNote}) with read & write access.`,
         'is-success'
       );
     }
@@ -3166,35 +4893,257 @@ async function handleTestConnection() {
 async function handleSaveSettings(event) {
   event.preventDefault();
 
-  const candidate = sanitizeRepoConfig({
+  const editingId = dom.editingWorkspaceId.value.trim() || null;
+  const effectiveToken = getEffectiveFormToken();
+  const repoCandidate = sanitizeRepoConfig({
     owner: dom.ghOwner.value,
     repo: dom.ghRepo.value,
     branch: dom.ghBranch.value,
-    token: dom.ghToken.value,
+    token: effectiveToken,
   });
 
-  if (!candidate.owner || !candidate.repo) {
+  if (!repoCandidate.owner || !repoCandidate.repo) {
     showConnectionTestFeedback('GitHub Username and Repository Name are required.', 'is-error');
     return;
   }
 
-  const saved = saveConfigToStorage(candidate);
+  const wsName = dom.wsName.value.trim() || repoCandidate.repo;
+  const wsMode = normalizeWorkspaceMode(dom.wsMode.value);
+
+  const savedWs = sanitizeWorkspace({
+    id: editingId || `ws_${generateId()}`,
+    name: wsName,
+    mode: wsMode,
+    owner: repoCandidate.owner,
+    repo: repoCandidate.repo,
+    branch: repoCandidate.branch || 'main',
+    token: repoCandidate.token,
+  });
+
+  const existingIdx = editingId
+    ? state.workspaces.findIndex((ws) => ws.id === editingId)
+    : -1;
+
+  if (existingIdx >= 0) {
+    state.workspaces[existingIdx] = savedWs;
+  } else {
+    state.workspaces.push(savedWs);
+  }
+
+  state.activeWorkspaceId = savedWs.id;
+  syncActiveConfigFromWorkspace();
+  saveWorkspacesToStorage();
+
+  state.activeView = getDefaultViewForWorkspace();
+  state.activeCategory = 'all';
+  state.activeTag = null;
+  state.searchQuery = '';
+  resetPagination();
+  if (dom.searchInput) dom.searchInput.value = '';
+  try {
+    sessionStorage.setItem(VIEW_STORAGE_KEY, state.activeView);
+  } catch {
+    // Ignore
+  }
+
   resetInMemoryLibraryState();
+  state.repoSizeKB = readCachedRepoSize(state.config);
   closeModal(dom.settingsModal);
-  showToast('Settings saved', `Connected to ${saved.owner}/${saved.repo} (${saved.branch}).`, 'success');
+  renderAll();
+
+  showToast(
+    existingIdx >= 0 ? 'Workspace updated' : 'Workspace added',
+    `Switched to "${savedWs.name}" (${savedWs.owner}/${savedWs.repo}).`,
+    'success'
+  );
   await loadLibrary({ force: false, silent: false });
 }
 
-function handleClearSettings() {
-  clearConfigStorage();
-  dom.ghOwner.value = '';
-  dom.ghRepo.value = '';
-  dom.ghBranch.value = 'main';
-  dom.ghToken.value = '';
-  dom.connectionTestResult.hidden = true;
-  closeModal(dom.settingsModal);
-  showToast('Credentials cleared', 'GitHub settings and local repo cache were removed.', 'info');
+async function handleClearSettings() {
+  const targetId = dom.editingWorkspaceId.value.trim();
+  if (!targetId) return;
+
+  const targetWs = state.workspaces.find((ws) => ws.id === targetId);
+  if (!targetWs) return;
+
+  const targetCfg = sanitizeRepoConfig(targetWs);
+  clearRepoBrowserCache(targetCfg);
+  await idbClearImagesForRepo(targetCfg);
+
+  state.workspaces = state.workspaces.filter((ws) => ws.id !== targetId);
+
+  const wasActive = state.activeWorkspaceId === targetId;
+  if (wasActive) {
+    state.activeWorkspaceId = state.workspaces[0]?.id || null;
+  }
+
+  syncActiveConfigFromWorkspace();
+  saveWorkspacesToStorage();
+
+  if (wasActive) {
+    state.activeView = getDefaultViewForWorkspace();
+    state.activeCategory = 'all';
+    state.activeTag = null;
+    state.searchQuery = '';
+    resetPagination();
+    if (dom.searchInput) dom.searchInput.value = '';
+    resetInMemoryLibraryState();
+    state.repoSizeKB = hasRepoConfig() ? readCachedRepoSize(state.config) : null;
+  }
+
+  if (state.workspaces.length > 0) {
+    loadWorkspaceIntoForm(state.activeWorkspaceId || state.workspaces[0].id);
+  } else {
+    resetWorkspaceForm();
+  }
+
   renderAll();
+  refreshBrowserCacheStats();
+  showToast(
+    'Workspace deleted',
+    `Removed "${targetWs.name}" and cleared its local cache.`,
+    'info'
+  );
+
+  if (wasActive && hasRepoConfig()) {
+    await loadLibrary({ force: false, silent: true });
+  }
+}
+
+function handleExportWorkspaces() {
+  if (state.workspaces.length === 0) {
+    showToast('Nothing to export', 'Add at least one workspace before exporting a backup.', 'warning');
+    return;
+  }
+
+  const includeTokens = Boolean(dom.exportIncludeTokensCheckbox?.checked);
+  const payload = {
+    app: 'ShelfCode',
+    schemaVersion: 1,
+    exportedAt: new Date().toISOString(),
+    includesTokens: includeTokens,
+    activeWorkspaceId: state.activeWorkspaceId,
+    workspaces: state.workspaces.map((ws) => ({
+      id: ws.id,
+      name: ws.name,
+      mode: normalizeWorkspaceMode(ws.mode),
+      owner: ws.owner,
+      repo: ws.repo,
+      branch: ws.branch || 'main',
+      token: includeTokens ? ws.token || '' : '',
+    })),
+  };
+
+  const blob = new Blob([`${JSON.stringify(payload, null, 2)}\n`], {
+    type: 'application/json;charset=utf-8',
+  });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  const dateStamp = new Date().toISOString().slice(0, 10);
+  a.download = `shelfcode-workspaces-${dateStamp}.json`;
+  a.style.display = 'none';
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 5000);
+
+  showToast(
+    'Backup exported',
+    includeTokens
+      ? `Exported ${state.workspaces.length} workspace(s) including PAT tokens.`
+      : `Exported ${state.workspaces.length} workspace(s) safely without PAT tokens.`,
+    'success',
+    3600
+  );
+}
+
+async function handleImportWorkspacesFile(file) {
+  if (!file) return;
+  try {
+    const text = await file.text();
+    const parsed = JSON.parse(text);
+    const rawList = Array.isArray(parsed)
+      ? parsed
+      : Array.isArray(parsed?.workspaces)
+        ? parsed.workspaces
+        : null;
+
+    if (!rawList || rawList.length === 0) {
+      throw new Error('Backup JSON does not contain a valid workspaces array.');
+    }
+
+    const validIncoming = rawList
+      .map(sanitizeWorkspace)
+      .filter((ws) => Boolean(ws.owner && ws.repo));
+
+    if (validIncoming.length === 0) {
+      throw new Error('No valid workspaces with owner and repository were found in the file.');
+    }
+
+    let added = 0;
+    let updated = 0;
+
+    validIncoming.forEach((incoming) => {
+      const matchIdx = state.workspaces.findIndex(
+        (existing) =>
+          existing.id === incoming.id ||
+          (existing.owner.toLowerCase() === incoming.owner.toLowerCase() &&
+            existing.repo.toLowerCase() === incoming.repo.toLowerCase() &&
+            existing.branch === incoming.branch &&
+            existing.mode === incoming.mode)
+      );
+
+      if (matchIdx >= 0) {
+        const existing = state.workspaces[matchIdx];
+        state.workspaces[matchIdx] = {
+          ...existing,
+          name: incoming.name || existing.name,
+          mode: incoming.mode || existing.mode,
+          owner: incoming.owner,
+          repo: incoming.repo,
+          branch: incoming.branch || existing.branch,
+          // Preserve existing local PAT if the imported backup omitted tokens
+          token: incoming.token || existing.token || '',
+        };
+        updated += 1;
+      } else {
+        state.workspaces.push(incoming);
+        added += 1;
+      }
+    });
+
+    if (!state.activeWorkspaceId && state.workspaces.length > 0) {
+      state.activeWorkspaceId = state.workspaces[0].id;
+    }
+
+    syncActiveConfigFromWorkspace();
+    saveWorkspacesToStorage();
+    resetPagination();
+    renderWorkspaceManagerList();
+    renderAll();
+
+    if (state.activeWorkspaceId) {
+      loadWorkspaceIntoForm(state.activeWorkspaceId);
+    }
+
+    showToast(
+      'Workspaces imported',
+      `Added ${added} and updated ${updated} workspace(s).`,
+      'success',
+      4000
+    );
+
+    if (hasRepoConfig()) {
+      await loadLibrary({ force: false, silent: true });
+    }
+  } catch (err) {
+    showToast('Import failed', err.message || 'Could not parse workspace backup JSON.', 'error', 5500);
+  } finally {
+    if (dom.importWorkspacesInput) {
+      dom.importWorkspacesInput.value = '';
+    }
+  }
 }
 
 /* ============================================================================
@@ -3245,6 +5194,808 @@ function populateCategoryDropdown(type, selectedCategory = DEFAULT_CATEGORY) {
   dom.customCategoryBox.hidden = true;
 }
 
+/* ============================================================================
+   Reusable Tag Chip + Live Autocomplete Combobox (Zero Dependencies)
+   ============================================================================ */
+
+let sectionTagCombobox = null;
+
+function getWorkspaceTagCountsMap() {
+  const loadedItems = getAllLoadedItems();
+  const map = new Map();
+
+  loadedItems.forEach((item) => {
+    if (!Array.isArray(item.tags)) return;
+    const seenInItem = new Set();
+    item.tags.forEach((rawTag) => {
+      const cleaned = sanitizeSingleTag(rawTag);
+      if (!cleaned) return;
+      const lower = cleaned.toLowerCase();
+      if (seenInItem.has(lower)) return;
+      seenInItem.add(lower);
+
+      const entry = map.get(lower);
+      if (entry) {
+        entry.count += 1;
+        const variantCount = (entry.variants.get(cleaned) || 0) + 1;
+        entry.variants.set(cleaned, variantCount);
+        if (variantCount > entry.topVariantCount) {
+          entry.topVariantCount = variantCount;
+          entry.tag = cleaned;
+        }
+      } else {
+        const variants = new Map([[cleaned, 1]]);
+        map.set(lower, {
+          tag: cleaned,
+          lower,
+          count: 1,
+          variants,
+          topVariantCount: 1,
+        });
+      }
+    });
+  });
+
+  return map;
+}
+
+class TagCombobox {
+  constructor({
+    rootEl,
+    controlEl,
+    chipsEl,
+    inputEl,
+    menuEl,
+    getWorkspaceTagMap,
+    onChange = null,
+  }) {
+    this.rootEl = rootEl;
+    this.controlEl = controlEl;
+    this.chipsEl = chipsEl;
+    this.inputEl = inputEl;
+    this.menuEl = menuEl;
+    this.getWorkspaceTagMap = getWorkspaceTagMap;
+    this.onChange = onChange;
+
+    this.selectedTags = [];
+    this.isOpen = false;
+    this.highlightedIndex = -1;
+    this.renderedOptions = [];
+    this.basePlaceholder = inputEl?.placeholder || 'Add or search tags...';
+    this.instanceId = `tag-opt-${Math.random().toString(36).slice(2, 8)}`;
+
+    this._handleDocumentPointerDown = this._handleDocumentPointerDown.bind(this);
+    this._bindEvents();
+    this._renderChips();
+  }
+
+  _bindEvents() {
+    if (!this.rootEl || !this.controlEl || !this.inputEl || !this.menuEl) return;
+
+    // Clicking anywhere inside the combobox box focuses the input and opens suggestions
+    this.controlEl.addEventListener('click', (e) => {
+      if (e.target.closest('.tag-chip-remove')) return;
+      this.inputEl.focus();
+      this.open();
+    });
+
+    this.inputEl.addEventListener('focus', () => {
+      this.open();
+    });
+
+    this.inputEl.addEventListener('input', () => {
+      if (!this.isOpen) {
+        this.open();
+      } else {
+        this._renderDropdown({ resetHighlight: true });
+      }
+    });
+
+    this.inputEl.addEventListener('keydown', (e) => this._handleKeyDown(e));
+    this.inputEl.addEventListener('paste', (e) => this._handlePaste(e));
+
+    // Prevent input blur when interacting with dropdown options
+    this.menuEl.addEventListener('mousedown', (e) => {
+      e.preventDefault();
+    });
+
+    this.menuEl.addEventListener('click', (e) => {
+      const optEl = e.target.closest('.tag-combobox-option');
+      if (!optEl) return;
+      const idx = Number(optEl.dataset.optionIndex);
+      if (Number.isInteger(idx) && idx >= 0 && idx < this.renderedOptions.length) {
+        this._activateOption(this.renderedOptions[idx]);
+      }
+    });
+
+    this.menuEl.addEventListener('mousemove', (e) => {
+      const optEl = e.target.closest('.tag-combobox-option');
+      if (!optEl) return;
+      const idx = Number(optEl.dataset.optionIndex);
+      if (Number.isInteger(idx) && idx !== this.highlightedIndex) {
+        this._setHighlightedIndex(idx, { scrollIntoView: false });
+      }
+    });
+
+    document.addEventListener('pointerdown', this._handleDocumentPointerDown);
+  }
+
+  _handleDocumentPointerDown(e) {
+    if (!this.isOpen) return;
+    if (!this.rootEl.contains(e.target)) {
+      this.close();
+    }
+  }
+
+  _getCanonicalWorkspaceMap() {
+    return typeof this.getWorkspaceTagMap === 'function' ? this.getWorkspaceTagMap() : new Map();
+  }
+
+  _resolveCanonicalTag(rawTag, workspaceMap = null) {
+    const cleaned = sanitizeSingleTag(rawTag);
+    if (!cleaned) return '';
+    const map = workspaceMap || this._getCanonicalWorkspaceMap();
+    const existing = map.get(cleaned.toLowerCase());
+    return existing ? existing.tag : cleaned;
+  }
+
+  _hasSelectedLower(lower) {
+    return this.selectedTags.some((t) => t.toLowerCase() === lower);
+  }
+
+  getTags() {
+    return [...this.selectedTags];
+  }
+
+  setTags(tags) {
+    const workspaceMap = this._getCanonicalWorkspaceMap();
+    const next = [];
+    const seenLower = new Set();
+    const source = Array.isArray(tags) ? tags : parseTagsInput(tags);
+
+    source.forEach((rawTag) => {
+      const canonical = this._resolveCanonicalTag(rawTag, workspaceMap);
+      if (!canonical) return;
+      const lower = canonical.toLowerCase();
+      if (!seenLower.has(lower)) {
+        seenLower.add(lower);
+        next.push(canonical);
+      }
+    });
+
+    this.selectedTags = next;
+    this._renderChips();
+    if (this.isOpen) {
+      this._renderDropdown({ resetHighlight: true });
+    }
+  }
+
+  setPlaceholder(text) {
+    this.basePlaceholder = String(text || 'Add or search tags...');
+    this._updateInputPlaceholder();
+  }
+
+  clearInput() {
+    if (this.inputEl) {
+      this.inputEl.value = '';
+    }
+  }
+
+  addTag(rawTag, { workspaceMap = null, silent = false } = {}) {
+    const canonical = this._resolveCanonicalTag(rawTag, workspaceMap);
+    if (!canonical) return false;
+    const lower = canonical.toLowerCase();
+    if (this._hasSelectedLower(lower)) return false;
+
+    this.selectedTags.push(canonical);
+    if (!silent) {
+      this._renderChips();
+      if (typeof this.onChange === 'function') this.onChange(this.getTags());
+    }
+    return true;
+  }
+
+  addTagsFromString(rawText) {
+    const parts = String(rawText || '').split(/[,\r\n]+/);
+    const workspaceMap = this._getCanonicalWorkspaceMap();
+    let changed = false;
+
+    parts.forEach((part) => {
+      if (this.addTag(part, { workspaceMap, silent: true })) {
+        changed = true;
+      }
+    });
+
+    if (changed) {
+      this._renderChips();
+      if (typeof this.onChange === 'function') this.onChange(this.getTags());
+    }
+    return changed;
+  }
+
+  removeTag(tagToRemove) {
+    const targetLower = String(tagToRemove || '').toLowerCase();
+    const idx = this.selectedTags.findIndex((t) => t.toLowerCase() === targetLower);
+    if (idx === -1) return false;
+
+    this.selectedTags.splice(idx, 1);
+    this._renderChips();
+    if (typeof this.onChange === 'function') this.onChange(this.getTags());
+    if (this.isOpen) {
+      this._renderDropdown({ resetHighlight: false });
+    }
+    return true;
+  }
+
+  toggleTag(tag) {
+    const workspaceMap = this._getCanonicalWorkspaceMap();
+    const canonical = this._resolveCanonicalTag(tag, workspaceMap);
+    if (!canonical) return;
+
+    if (this._hasSelectedLower(canonical.toLowerCase())) {
+      this.removeTag(canonical);
+    } else {
+      this.addTag(canonical, { workspaceMap });
+    }
+  }
+
+  commitPendingInput() {
+    if (!this.inputEl) return false;
+    const pending = this.inputEl.value;
+    if (!pending || !pending.trim()) {
+      this.inputEl.value = '';
+      return false;
+    }
+    const added = this.addTagsFromString(pending);
+    this.inputEl.value = '';
+    if (this.isOpen) {
+      this._renderDropdown({ resetHighlight: true });
+    }
+    return added;
+  }
+
+  isDropdownOpen() {
+    return this.isOpen;
+  }
+
+  open() {
+    if (!this.rootEl || !this.menuEl || !this.inputEl) return;
+    this.isOpen = true;
+    this.rootEl.classList.add('is-open');
+    this.menuEl.hidden = false;
+    this.inputEl.setAttribute('aria-expanded', 'true');
+    this._renderDropdown({ resetHighlight: true });
+  }
+
+  close() {
+    if (!this.rootEl || !this.menuEl || !this.inputEl) return;
+    this.isOpen = false;
+    this.highlightedIndex = -1;
+    this.rootEl.classList.remove('is-open');
+    this.menuEl.hidden = true;
+    this.inputEl.setAttribute('aria-expanded', 'false');
+    this.inputEl.setAttribute('aria-activedescendant', '');
+  }
+
+  _updateInputPlaceholder() {
+    if (!this.inputEl) return;
+    this.inputEl.placeholder =
+      this.selectedTags.length > 0 ? 'Add another tag...' : this.basePlaceholder;
+  }
+
+  _renderChips() {
+    if (!this.chipsEl) return;
+    this.chipsEl.textContent = '';
+
+    this.selectedTags.forEach((tag) => {
+      const chip = document.createElement('span');
+      chip.className = 'tag-chip';
+      chip.dataset.tag = tag;
+
+      const label = document.createElement('span');
+      label.className = 'tag-chip-label';
+      label.textContent = tag;
+
+      const removeBtn = document.createElement('button');
+      removeBtn.type = 'button';
+      removeBtn.className = 'tag-chip-remove';
+      removeBtn.setAttribute('aria-label', `Remove tag ${tag}`);
+      removeBtn.title = `Remove "${tag}"`;
+      removeBtn.textContent = '×';
+      removeBtn.addEventListener('mousedown', (e) => {
+        e.preventDefault();
+      });
+      removeBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this.removeTag(tag);
+        this.inputEl?.focus();
+      });
+
+      chip.appendChild(label);
+      chip.appendChild(removeBtn);
+      this.chipsEl.appendChild(chip);
+    });
+
+    this._updateInputPlaceholder();
+  }
+
+  _buildDropdownModel() {
+    const workspaceMap = this._getCanonicalWorkspaceMap();
+    const rawQuery = this.inputEl?.value || '';
+    const sanitizedQuery = sanitizeSingleTag(rawQuery);
+    const searchLower = sanitizedQuery.toLowerCase() || rawQuery.trim().toLowerCase();
+
+    // Merge workspace tags with any currently selected unsaved tags
+    const allEntries = new Map();
+    workspaceMap.forEach((entry, lower) => {
+      allEntries.set(lower, {
+        tag: entry.tag,
+        lower,
+        count: entry.count,
+        selected: this._hasSelectedLower(lower),
+      });
+    });
+
+    this.selectedTags.forEach((tag) => {
+      const lower = tag.toLowerCase();
+      if (!allEntries.has(lower)) {
+        allEntries.set(lower, {
+          tag,
+          lower,
+          count: 0,
+          selected: true,
+        });
+      }
+    });
+
+    let matched = Array.from(allEntries.values());
+    if (searchLower) {
+      matched = matched.filter((entry) => entry.lower.includes(searchLower));
+      matched.sort((a, b) => {
+        const aStarts = a.lower.startsWith(searchLower) ? 0 : 1;
+        const bStarts = b.lower.startsWith(searchLower) ? 0 : 1;
+        if (aStarts !== bStarts) return aStarts - bStarts;
+        if (b.count !== a.count) return b.count - a.count;
+        return a.tag.localeCompare(b.tag, undefined, { sensitivity: 'base' });
+      });
+    } else {
+      matched.sort((a, b) => {
+        if (b.count !== a.count) return b.count - a.count;
+        return a.tag.localeCompare(b.tag, undefined, { sensitivity: 'base' });
+      });
+    }
+
+    const sanitizedLower = sanitizedQuery.toLowerCase();
+    const exactExists =
+      Boolean(sanitizedLower) &&
+      (workspaceMap.has(sanitizedLower) || this._hasSelectedLower(sanitizedLower));
+    const canCreate = Boolean(sanitizedQuery) && !exactExists;
+
+    return {
+      rawQuery,
+      sanitizedQuery,
+      searchLower,
+      matched,
+      canCreate,
+    };
+  }
+
+  _createCheckIconSvg() {
+    const svgNS = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(svgNS, 'svg');
+    svg.setAttribute('width', '14');
+    svg.setAttribute('height', '14');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('fill', 'none');
+    svg.setAttribute('stroke', 'currentColor');
+    svg.setAttribute('stroke-width', '2.5');
+    svg.setAttribute('stroke-linecap', 'round');
+    svg.setAttribute('stroke-linejoin', 'round');
+    svg.setAttribute('aria-hidden', 'true');
+    const polyline = document.createElementNS(svgNS, 'polyline');
+    polyline.setAttribute('points', '20 6 9 17 4 12');
+    svg.appendChild(polyline);
+    return svg;
+  }
+
+  _createPlusIconSvg() {
+    const svgNS = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(svgNS, 'svg');
+    svg.setAttribute('width', '14');
+    svg.setAttribute('height', '14');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('fill', 'none');
+    svg.setAttribute('stroke', 'currentColor');
+    svg.setAttribute('stroke-width', '2.5');
+    svg.setAttribute('stroke-linecap', 'round');
+    svg.setAttribute('stroke-linejoin', 'round');
+    svg.setAttribute('aria-hidden', 'true');
+    const line1 = document.createElementNS(svgNS, 'line');
+    line1.setAttribute('x1', '12');
+    line1.setAttribute('y1', '5');
+    line1.setAttribute('x2', '12');
+    line1.setAttribute('y2', '19');
+    const line2 = document.createElementNS(svgNS, 'line');
+    line2.setAttribute('x1', '5');
+    line2.setAttribute('y1', '12');
+    line2.setAttribute('x2', '19');
+    line2.setAttribute('y2', '12');
+    svg.appendChild(line1);
+    svg.appendChild(line2);
+    return svg;
+  }
+
+  _renderDropdown({ resetHighlight = true } = {}) {
+    if (!this.menuEl) return;
+    const { sanitizedQuery, searchLower, matched, canCreate } = this._buildDropdownModel();
+
+    this.menuEl.textContent = '';
+    this.renderedOptions = [];
+
+    if (matched.length > 0) {
+      const header = document.createElement('div');
+      header.className = 'tag-combobox-section-label';
+      header.textContent = searchLower ? 'Matching workspace tags' : 'Popular workspace tags';
+      this.menuEl.appendChild(header);
+
+      matched.forEach((entry) => {
+        const optionIndex = this.renderedOptions.length;
+        const optId = `${this.instanceId}-${optionIndex}`;
+        this.renderedOptions.push({
+          kind: 'existing',
+          tag: entry.tag,
+          selected: entry.selected,
+          id: optId,
+        });
+
+        const optionBtn = document.createElement('div');
+        optionBtn.id = optId;
+        optionBtn.className = `tag-combobox-option${entry.selected ? ' is-selected' : ''}`;
+        optionBtn.setAttribute('role', 'option');
+        optionBtn.setAttribute('aria-selected', String(entry.selected));
+        optionBtn.dataset.optionIndex = String(optionIndex);
+
+        const main = document.createElement('span');
+        main.className = 'tag-option-main';
+
+        const checkSpan = document.createElement('span');
+        checkSpan.className = 'tag-option-check';
+        checkSpan.appendChild(this._createCheckIconSvg());
+
+        const labelSpan = document.createElement('span');
+        labelSpan.className = 'tag-option-label';
+        labelSpan.textContent = entry.tag;
+
+        main.appendChild(checkSpan);
+        main.appendChild(labelSpan);
+        optionBtn.appendChild(main);
+
+        const countSpan = document.createElement('span');
+        countSpan.className = 'tag-option-count';
+        if (entry.count > 0) {
+          countSpan.textContent = `(${entry.count})`;
+          countSpan.title = `Used on ${entry.count} ${entry.count === 1 ? 'item' : 'items'}`;
+        } else {
+          countSpan.textContent = 'new';
+          countSpan.title = 'Added in this form';
+        }
+        optionBtn.appendChild(countSpan);
+
+        this.menuEl.appendChild(optionBtn);
+      });
+    }
+
+    if (canCreate) {
+      if (matched.length > 0) {
+        const divider = document.createElement('div');
+        divider.className = 'tag-combobox-divider';
+        divider.setAttribute('role', 'separator');
+        this.menuEl.appendChild(divider);
+      }
+
+      const optionIndex = this.renderedOptions.length;
+      const optId = `${this.instanceId}-${optionIndex}`;
+      this.renderedOptions.push({
+        kind: 'create',
+        tag: sanitizedQuery,
+        selected: false,
+        id: optId,
+      });
+
+      const createRow = document.createElement('div');
+      createRow.id = optId;
+      createRow.className = 'tag-combobox-option tag-combobox-create';
+      createRow.setAttribute('role', 'option');
+      createRow.setAttribute('aria-selected', 'false');
+      createRow.dataset.optionIndex = String(optionIndex);
+
+      const main = document.createElement('span');
+      main.className = 'tag-option-main';
+
+      const iconWrap = document.createElement('span');
+      iconWrap.className = 'tag-create-icon';
+      iconWrap.appendChild(this._createPlusIconSvg());
+
+      const textWrap = document.createElement('span');
+      textWrap.className = 'tag-option-label';
+      textWrap.appendChild(document.createTextNode('Create: "'));
+      const quoteSpan = document.createElement('span');
+      quoteSpan.className = 'tag-create-quote';
+      quoteSpan.textContent = sanitizedQuery;
+      textWrap.appendChild(quoteSpan);
+      textWrap.appendChild(document.createTextNode('"'));
+
+      main.appendChild(iconWrap);
+      main.appendChild(textWrap);
+      createRow.appendChild(main);
+
+      const badge = document.createElement('span');
+      badge.className = 'tag-create-badge';
+      badge.textContent = 'New tag';
+      createRow.appendChild(badge);
+
+      this.menuEl.appendChild(createRow);
+    }
+
+    if (this.renderedOptions.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'tag-combobox-empty';
+      empty.textContent = searchLower
+        ? 'No matching tags found.'
+        : 'No existing workspace tags yet — type to create your first tag.';
+      this.menuEl.appendChild(empty);
+      this.highlightedIndex = -1;
+      this.inputEl?.setAttribute('aria-activedescendant', '');
+      return;
+    }
+
+    if (resetHighlight) {
+      // Auto-highlight the first match when typing so pressing Enter selects it smoothly
+      const nextIdx = searchLower ? 0 : -1;
+      this._setHighlightedIndex(nextIdx, { scrollIntoView: false });
+    } else {
+      const clamped = Math.min(this.highlightedIndex, this.renderedOptions.length - 1);
+      this._setHighlightedIndex(clamped, { scrollIntoView: false });
+    }
+  }
+
+  _setHighlightedIndex(index, { scrollIntoView = true } = {}) {
+    const prevEl = this.menuEl?.querySelector('.tag-combobox-option.is-highlighted');
+    if (prevEl) prevEl.classList.remove('is-highlighted');
+
+    if (index < 0 || index >= this.renderedOptions.length) {
+      this.highlightedIndex = -1;
+      this.inputEl?.setAttribute('aria-activedescendant', '');
+      return;
+    }
+
+    this.highlightedIndex = index;
+    const nextEl = this.menuEl?.querySelector(
+      `.tag-combobox-option[data-option-index="${index}"]`
+    );
+    if (nextEl) {
+      nextEl.classList.add('is-highlighted');
+      this.inputEl?.setAttribute('aria-activedescendant', nextEl.id || '');
+      if (scrollIntoView) {
+        nextEl.scrollIntoView({ block: 'nearest' });
+      }
+    }
+  }
+
+  _activateOption(option) {
+    if (!option) return;
+
+    if (option.kind === 'create') {
+      this.addTag(option.tag);
+      this.clearInput();
+    } else if (option.selected) {
+      this.removeTag(option.tag);
+      this.clearInput();
+    } else {
+      this.addTag(option.tag);
+      this.clearInput();
+    }
+
+    this.inputEl?.focus();
+    this._renderDropdown({ resetHighlight: true });
+  }
+
+  _handleKeyDown(e) {
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      if (!this.isOpen) {
+        this.open();
+      }
+      if (this.renderedOptions.length > 0) {
+        const nextIdx =
+          this.highlightedIndex < 0
+            ? 0
+            : (this.highlightedIndex + 1) % this.renderedOptions.length;
+        this._setHighlightedIndex(nextIdx, { scrollIntoView: true });
+      }
+      return;
+    }
+
+    if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      if (!this.isOpen) {
+        this.open();
+      }
+      if (this.renderedOptions.length > 0) {
+        const nextIdx =
+          this.highlightedIndex <= 0
+            ? this.renderedOptions.length - 1
+            : this.highlightedIndex - 1;
+        this._setHighlightedIndex(nextIdx, { scrollIntoView: true });
+      }
+      return;
+    }
+
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      if (
+        this.isOpen &&
+        this.highlightedIndex >= 0 &&
+        this.renderedOptions[this.highlightedIndex]
+      ) {
+        this._activateOption(this.renderedOptions[this.highlightedIndex]);
+      } else if (this.inputEl.value.trim()) {
+        this.addTagsFromString(this.inputEl.value);
+        this.clearInput();
+        if (this.isOpen) {
+          this._renderDropdown({ resetHighlight: true });
+        }
+      }
+      return;
+    }
+
+    if (e.key === ',') {
+      e.preventDefault();
+      if (this.inputEl.value.trim()) {
+        this.addTagsFromString(this.inputEl.value);
+        this.clearInput();
+        if (this.isOpen) {
+          this._renderDropdown({ resetHighlight: true });
+        }
+      }
+      return;
+    }
+
+    if (e.key === 'Backspace') {
+      if (this.inputEl.value === '' && this.selectedTags.length > 0) {
+        e.preventDefault();
+        this.selectedTags.pop();
+        this._renderChips();
+        if (typeof this.onChange === 'function') this.onChange(this.getTags());
+        if (this.isOpen) {
+          this._renderDropdown({ resetHighlight: false });
+        }
+      }
+      return;
+    }
+
+    if (e.key === 'Escape') {
+      if (this.isOpen) {
+        e.preventDefault();
+        e.stopPropagation();
+        this.close();
+      }
+      return;
+    }
+
+    if (e.key === 'Tab') {
+      if (this.isOpen) {
+        this.close();
+      }
+    }
+  }
+
+  _handlePaste(e) {
+    // Allow Ctrl+V image screenshot paste to bubble up to handleFormModalPaste uninterrupted
+    const items = Array.from(e.clipboardData?.items || []);
+    const hasImageFile = items.some(
+      (item) => item.kind === 'file' && item.type && item.type.startsWith('image/')
+    );
+    if (hasImageFile) return;
+
+    const pastedText = e.clipboardData?.getData('text/plain') || '';
+    if (!pastedText) return;
+
+    // Split multi-tag pastes (comma or newline separated) directly into sanitized chips
+    if (/[,\r\n]/.test(pastedText)) {
+      e.preventDefault();
+      const combined = this.inputEl.value
+        ? `${this.inputEl.value},${pastedText}`
+        : pastedText;
+      this.addTagsFromString(combined);
+      this.clearInput();
+      if (this.isOpen) {
+        this._renderDropdown({ resetHighlight: true });
+      }
+    }
+  }
+}
+
+function initSectionTagCombobox() {
+  if (!dom.tagCombobox || !dom.tagComboboxControl || !dom.tagChipsList || !dom.sectionTags || !dom.tagComboboxMenu) {
+    return;
+  }
+  sectionTagCombobox = new TagCombobox({
+    rootEl: dom.tagCombobox,
+    controlEl: dom.tagComboboxControl,
+    chipsEl: dom.tagChipsList,
+    inputEl: dom.sectionTags,
+    menuEl: dom.tagComboboxMenu,
+    getWorkspaceTagMap: getWorkspaceTagCountsMap,
+  });
+}
+
+function applyFormLayoutForType(type, isEditing = false) {
+  const isArchive = type === 'archive';
+  const mode = getActiveWorkspaceMode();
+  const isLocked = isArchive || mode !== 'code-both';
+
+  if (dom.itemTypeSegmentedControl) {
+    dom.itemTypeSegmentedControl.hidden = isLocked;
+  }
+  if (dom.lockedTypeBadgeWrap && dom.lockedTypeBadge) {
+    dom.lockedTypeBadgeWrap.hidden = !isLocked;
+    if (isArchive) {
+      dom.lockedTypeBadge.className = 'item-badge item-badge-archive';
+      dom.lockedTypeBadge.textContent = 'ZIP Archive';
+    } else if (type === 'page') {
+      dom.lockedTypeBadge.className = 'item-badge item-badge-page';
+      dom.lockedTypeBadge.textContent = 'Page';
+    } else {
+      dom.lockedTypeBadge.className = 'item-badge item-badge-section';
+      dom.lockedTypeBadge.textContent = 'Section';
+    }
+  }
+
+  if (dom.archiveMetaFields) dom.archiveMetaFields.hidden = !isArchive;
+  if (dom.zipUploadSection) dom.zipUploadSection.hidden = !isArchive;
+  if (dom.archiveZipRequiredMark) {
+    dom.archiveZipRequiredMark.hidden = isEditing;
+  }
+
+  if (dom.codeFieldHtml) dom.codeFieldHtml.hidden = isArchive;
+  if (dom.codeFieldCss) dom.codeFieldCss.hidden = isArchive;
+  if (dom.codeFieldJs) dom.codeFieldJs.hidden = isArchive;
+  if (dom.codeEditorsGrid) {
+    dom.codeEditorsGrid.classList.toggle('is-archive-mode', isArchive);
+  }
+
+  if (dom.sectionOtherLabel) {
+    dom.sectionOtherLabel.textContent = '';
+    dom.sectionOtherLabel.appendChild(
+      document.createTextNode(isArchive ? 'Notes / Changelog ' : 'Other Code / Notes ')
+    );
+    const hint = document.createElement('span');
+    hint.className = 'file-hint';
+    hint.textContent = 'notes.txt';
+    dom.sectionOtherLabel.appendChild(hint);
+  }
+
+  if (dom.sectionOther) {
+    dom.sectionOther.placeholder = isArchive
+      ? 'Version changelog, license key instructions, install notes, or credits...'
+      : 'JSON config, PHP snippet, Blogger XML, or usage notes...';
+  }
+  if (dom.sectionTitle) {
+    dom.sectionTitle.placeholder = isArchive
+      ? 'e.g. Agency Pro WordPress Theme'
+      : 'e.g. Dark SaaS Hero Banner';
+  }
+  const tagPlaceholder = isArchive
+    ? 'Add or search tags (e.g. wordpress, dark, portfolio)...'
+    : 'Add or search tags (e.g. hero, dark, responsive)...';
+  if (sectionTagCombobox) {
+    sectionTagCombobox.setPlaceholder(tagPlaceholder);
+  } else if (dom.sectionTags) {
+    dom.sectionTags.placeholder = tagPlaceholder;
+  }
+}
+
 function setFormItemType(type, preserveCategory = false) {
   const nextType = normalizeTypeKey(type);
   state.formType = nextType;
@@ -3254,6 +6005,9 @@ function setFormItemType(type, preserveCategory = false) {
   dom.typeToggleSection.setAttribute('aria-pressed', String(!isPage));
   dom.typeTogglePage.classList.toggle('is-active', isPage);
   dom.typeTogglePage.setAttribute('aria-pressed', String(isPage));
+
+  const isEditing = Boolean(dom.editingSectionId?.value?.trim());
+  applyFormLayoutForType(nextType, isEditing);
 
   const targetCat = preserveCategory ? dom.sectionCategory.value : DEFAULT_CATEGORY;
   populateCategoryDropdown(
@@ -3464,24 +6218,113 @@ function ensureWriteAccessOrPrompt() {
   return true;
 }
 
+function resetZipPickerState() {
+  state.selectedZipFile = null;
+  state.existingZipFilename = '';
+  state.existingZipSize = 0;
+  state.existingZipPath = '';
+  if (dom.archiveZipInput) dom.archiveZipInput.value = '';
+  if (dom.zipSelectedBox) dom.zipSelectedBox.hidden = true;
+  if (dom.zipSelectedName) dom.zipSelectedName.textContent = '';
+  if (dom.zipSelectedSize) dom.zipSelectedSize.textContent = '';
+  if (dom.zipDropzoneLabel) dom.zipDropzoneLabel.textContent = DEFAULT_ZIP_DROPZONE_TEXT;
+  if (dom.zipDropzone) dom.zipDropzone.classList.remove('is-dragover');
+}
+
+function showSelectedZipBox(filename, sizeBytes, note = '') {
+  if (!dom.zipSelectedBox) return;
+  dom.zipSelectedName.textContent = filename || 'archive.zip';
+  const sizeText = sizeBytes ? formatFileSize(sizeBytes) : '';
+  dom.zipSelectedSize.textContent = [sizeText, note].filter(Boolean).join(' · ');
+  dom.zipSelectedBox.hidden = false;
+}
+
+function handleSelectedZipFile(file) {
+  if (!file) return;
+  const lowerName = String(file.name || '').toLowerCase();
+  const isZipExt = lowerName.endsWith('.zip');
+  const isZipMime =
+    file.type === 'application/zip' ||
+    file.type === 'application/x-zip-compressed' ||
+    file.type === 'multipart/x-zip' ||
+    file.type === '';
+
+  if (!isZipExt && !isZipMime) {
+    showToast('Invalid archive file', 'Only .zip archive files are supported.', 'error');
+    if (dom.archiveZipInput) dom.archiveZipInput.value = '';
+    return;
+  }
+
+  if (file.size === 0) {
+    showToast('Empty file', 'The selected ZIP file is empty (0 bytes).', 'error');
+    if (dom.archiveZipInput) dom.archiveZipInput.value = '';
+    return;
+  }
+
+  if (file.size > MAX_ZIP_BYTES) {
+    showToast(
+      'ZIP exceeds 25 MB limit',
+      `Selected file is ${formatFileSize(file.size)}. GitHub Contents API supports archives up to 25 MB.`,
+      'error',
+      6000
+    );
+    if (dom.archiveZipInput) dom.archiveZipInput.value = '';
+    return;
+  }
+
+  state.selectedZipFile = file;
+  showSelectedZipBox(file.name, file.size, 'Ready to upload');
+  if (dom.zipDropzoneLabel) {
+    dom.zipDropzoneLabel.textContent = `Selected: ${file.name} (${formatFileSize(file.size)})`;
+  }
+}
+
 function openAddItemModal() {
   closeMobileSidebar();
-  if (!ensureWriteAccessOrPrompt()) return;
+  closeAllViewModals({ preserveScrollLock: true });
+  if (!ensureWriteAccessOrPrompt()) {
+    syncBodyScrollLock();
+    return;
+  }
 
   dom.sectionForm.reset();
   dom.editingSectionId.value = '';
   dom.editCodeLoadingNotice.hidden = true;
+  if (sectionTagCombobox) {
+    sectionTagCombobox.setTags([]);
+    sectionTagCombobox.clearInput();
+    sectionTagCombobox.close();
+  }
   setFormEditorsDisabled(false);
+  resetImagePickerState();
+  resetZipPickerState();
 
-  const initialType = state.activeView === 'page' ? 'page' : 'section';
+  const mode = getActiveWorkspaceMode();
+  let initialType = 'section';
+  if (mode === 'zip-vault') {
+    initialType = 'archive';
+  } else if (mode === 'code-pages') {
+    initialType = 'page';
+  } else if (mode === 'code-sections') {
+    initialType = 'section';
+  } else {
+    initialType = state.activeView === 'page' ? 'page' : 'section';
+  }
+
   setFormItemType(initialType, false);
 
-  dom.sectionFormModalTitle.textContent = 'Add Code Item';
-  dom.sectionFormModalSubtitle.textContent = `Commits files to your folder and updates its type index & data.json in ${state.config.owner}/${state.config.repo}.`;
-  dom.submitSectionBtnLabel.textContent = 'Save & Push to GitHub';
-  dom.submitSectionBtn.disabled = false;
+  if (initialType === 'archive') {
+    dom.sectionFormModalTitle.textContent = 'Add ZIP Archive';
+    dom.sectionFormModalSubtitle.textContent = `Uploads .zip archive (up to 25 MB) into archives/ and updates archives/index.json in ${state.config.owner}/${state.config.repo}.`;
+    dom.submitSectionBtnLabel.textContent = 'Upload & Push to GitHub';
+  } else {
+    dom.sectionFormModalTitle.textContent =
+      initialType === 'page' ? 'Add Page' : initialType === 'section' && mode === 'code-sections' ? 'Add Section' : 'Add Code Item';
+    dom.sectionFormModalSubtitle.textContent = `Commits files to your folder and updates its type index & data.json in ${state.config.owner}/${state.config.repo}.`;
+    dom.submitSectionBtnLabel.textContent = 'Save & Push to GitHub';
+  }
 
-  resetImagePickerState();
+  dom.submitSectionBtn.disabled = false;
   updateAllCodeCounters();
   updateTargetFolderPreview();
   openModal(dom.sectionFormModal);
@@ -3489,29 +6332,66 @@ function openAddItemModal() {
 }
 
 async function openEditItemModal(itemId) {
-  if (!ensureWriteAccessOrPrompt()) return;
+  // Always close any active View Code / View ZIP Archive modal first so Edit never stacks underneath
+  closeAllViewModals({ preserveScrollLock: true });
+
+  if (!ensureWriteAccessOrPrompt()) {
+    syncBodyScrollLock();
+    return;
+  }
 
   const item = findLoadedItemById(itemId);
-  if (!item) return;
+  if (!item) {
+    syncBodyScrollLock();
+    return;
+  }
 
   dom.sectionForm.reset();
   dom.editingSectionId.value = item.id;
   dom.sectionTitle.value = item.title;
-  dom.sectionTags.value = item.tags.join(', ');
+  if (sectionTagCombobox) {
+    sectionTagCombobox.setTags(item.tags || []);
+    sectionTagCombobox.clearInput();
+    sectionTagCombobox.close();
+  } else if (dom.sectionTags) {
+    dom.sectionTags.value = item.tags.join(', ');
+  }
+
+  resetImagePickerState();
+  resetZipPickerState();
 
   setFormItemType(item.type, false);
   populateCategoryDropdown(item.type, item.category);
   updateTargetFolderPreview();
 
-  dom.sectionFormModalTitle.textContent = item.isLegacy
-    ? 'Edit & Migrate Legacy Item'
-    : 'Edit Code Item';
-  dom.sectionFormModalSubtitle.textContent = item.isLegacy
-    ? 'Saving will move this legacy entry into its own GitHub folder.'
-    : `Editing "${item.folderPath}/" on branch "${state.config.branch}".`;
-  dom.submitSectionBtnLabel.textContent = 'Update & Push to GitHub';
+  const isArchive = item.type === 'archive';
 
-  resetImagePickerState();
+  if (isArchive) {
+    if (dom.archiveVersion) dom.archiveVersion.value = item.version || '';
+    if (dom.archiveDemoUrl) dom.archiveDemoUrl.value = item.demoUrl || '';
+    state.existingZipFilename = item.files?.zip || '';
+    state.existingZipSize = item.files?.zipSize || 0;
+    state.existingZipPath =
+      item.folderPath && item.files?.zip ? `${item.folderPath}/${item.files.zip}` : '';
+    if (state.existingZipFilename) {
+      showSelectedZipBox(state.existingZipFilename, state.existingZipSize, 'Current ZIP (optional to replace)');
+      if (dom.zipDropzoneLabel) {
+        dom.zipDropzoneLabel.textContent = 'Click or drop a new .zip to replace the current archive (optional)';
+      }
+    }
+    dom.sectionFormModalTitle.textContent = 'Edit ZIP Archive';
+    dom.sectionFormModalSubtitle.textContent = `Editing "${item.folderPath}/" on branch "${state.config.branch}".`;
+    dom.submitSectionBtnLabel.textContent = 'Update & Push to GitHub';
+  } else {
+    dom.sectionFormModalTitle.textContent = item.isLegacy
+      ? 'Edit & Migrate Legacy Item'
+      : 'Edit Code Item';
+    dom.sectionFormModalSubtitle.textContent = item.isLegacy
+      ? 'Saving will move this legacy entry into its own GitHub folder.'
+      : `Editing "${item.folderPath}/" on branch "${state.config.branch}".`;
+    dom.submitSectionBtnLabel.textContent = 'Update & Push to GitHub';
+  }
+
   state.existingImagePath = getItemImageRepoPath(item);
   state.existingImageUrl = item.legacyImageUrl || '';
   state.existingImageFilename =
@@ -3546,7 +6426,47 @@ async function openEditItemModal(itemId) {
     return;
   }
 
+  if (isArchive) {
+    const hasNotes = Boolean(item.files?.notes || item.files?.other);
+    if (!hasNotes) {
+      dom.editCodeLoadingNotice.hidden = true;
+      setFormEditorsDisabled(false);
+      dom.sectionOther.value = '';
+      dom.submitSectionBtn.disabled = false;
+      updateAllCodeCounters();
+      dom.sectionTitle.focus();
+      return;
+    }
+
+    state.isLoadingEditCode = true;
+    if (dom.editCodeLoadingText) {
+      dom.editCodeLoadingText.textContent = 'Loading notes.txt from GitHub...';
+    }
+    dom.editCodeLoadingNotice.hidden = false;
+    setFormEditorsDisabled(true);
+    dom.submitSectionBtn.disabled = true;
+
+    try {
+      const notesPath = `${item.folderPath}/${item.files.notes || item.files.other}`;
+      const notesText = await fetchGitHubTextFile(notesPath, state.config);
+      if (dom.editingSectionId.value !== item.id) return;
+      dom.sectionOther.value = notesText || '';
+      updateAllCodeCounters();
+    } catch (err) {
+      showToast('Failed to load notes', err.message, 'error', 5500);
+    } finally {
+      state.isLoadingEditCode = false;
+      dom.editCodeLoadingNotice.hidden = true;
+      setFormEditorsDisabled(false);
+      dom.submitSectionBtn.disabled = false;
+    }
+    return;
+  }
+
   state.isLoadingEditCode = true;
+  if (dom.editCodeLoadingText) {
+    dom.editCodeLoadingText.textContent = 'Loading code files from GitHub...';
+  }
   dom.editCodeLoadingNotice.hidden = false;
   setFormEditorsDisabled(true);
   dom.submitSectionBtn.disabled = true;
@@ -3820,6 +6740,281 @@ async function syncFolderFilesOnGitHub({
   return savedFiles;
 }
 
+async function syncArchiveFolderFilesOnGitHub({
+  isEditing,
+  oldItem,
+  oldFolderPath,
+  newFolderPath,
+  title,
+  notesText,
+  zipFile,
+  uploadedNewImageBase64,
+  uploadedNewImageMime,
+  uploadedNewImageBlob,
+  newImageFilename,
+  versionStamp,
+}) {
+  const isMoving = !isEditing || !oldFolderPath || oldFolderPath !== newFolderPath;
+  const savedFiles = {
+    zip: null,
+    zipSize: 0,
+    image: null,
+    notes: null,
+    other: null,
+  };
+
+  if (isMoving) {
+    let zipBase64 = null;
+    let zipFilename = null;
+    let zipSize = 0;
+
+    if (zipFile) {
+      setFormSubmitting(true, 'Encoding ZIP...');
+      const encoded = await readFileAsBase64(zipFile);
+      zipBase64 = encoded.base64;
+      zipFilename = sanitizeZipFilename(zipFile.name, title);
+      zipSize = zipFile.size;
+    } else if (isEditing && oldItem?.folderPath && oldItem?.files?.zip) {
+      setFormSubmitting(true, 'Copying ZIP archive...');
+      const oldZipBlob = await fetchPrivateGitHubFileBlob(
+        state.config,
+        `${oldItem.folderPath}/${oldItem.files.zip}`
+      );
+      setFormSubmitting(true, 'Encoding ZIP...');
+      zipBase64 = await blobToBase64(oldZipBlob);
+      zipFilename = oldItem.files.zip;
+      zipSize = oldItem.files.zipSize || oldZipBlob.size || 0;
+    }
+
+    let copiedImageBase64 = null;
+    let copiedImageBlob = null;
+    let copiedImageFilename = null;
+    let copiedImageMime = '';
+
+    if (!state.selectedImageFile && !state.removeExistingImage && oldItem) {
+      const oldImgRepoPath = getItemImageRepoPath(oldItem);
+      if (oldImgRepoPath) {
+        setFormSubmitting(true, 'Copying Preview...');
+        const oldCacheKey = buildImageCacheKey(
+          oldImgRepoPath,
+          getItemImageVersionStamp(oldItem),
+          state.config
+        );
+        const memCached = state.imageCache.get(oldCacheKey);
+        const idbCached = !memCached ? await idbGetImage(oldCacheKey) : null;
+        const cachedBlob = memCached?.blob || idbCached?.blob || null;
+
+        if (cachedBlob) {
+          copiedImageBlob = cachedBlob;
+          copiedImageMime =
+            memCached?.mime || idbCached?.mime || cachedBlob.type || getMimeFromPath(oldImgRepoPath);
+          copiedImageBase64 = await blobToBase64(cachedBlob);
+        } else {
+          const rawImg = await fetchGitHubFileRaw(oldImgRepoPath, state.config);
+          if (rawImg?.base64) {
+            copiedImageBase64 = rawImg.base64;
+            copiedImageMime = getMimeFromPath(oldImgRepoPath);
+            copiedImageBlob = base64ToBlob(rawImg.base64, copiedImageMime);
+          }
+        }
+        if (copiedImageBase64) {
+          const ext = getFileExtensionFromPath(oldImgRepoPath);
+          copiedImageFilename = `preview.${ext}`;
+        }
+      }
+    }
+
+    const destExistingFiles = await listGitHubFolderFiles(newFolderPath, state.config);
+    const destShaByName = new Map(destExistingFiles.map((f) => [f.name, f.sha]));
+
+    if (zipBase64 && zipFilename) {
+      setFormSubmitting(true, `Uploading ZIP (${formatFileSize(zipSize)})...`);
+      const zipPath = `${newFolderPath}/${zipFilename}`;
+      await putGitHubBase64File(
+        zipPath,
+        zipBase64,
+        `${isEditing ? 'Update' : 'Add'} archive ${title}: ${zipFilename}`,
+        destShaByName.get(zipFilename) || null,
+        state.config
+      );
+      savedFiles.zip = zipFilename;
+      savedFiles.zipSize = zipSize;
+    }
+
+    if (notesText.trim()) {
+      setFormSubmitting(true, 'Uploading Notes...');
+      await putGitHubBase64File(
+        `${newFolderPath}/notes.txt`,
+        encodeBase64UTF8(notesText),
+        `${isEditing ? 'Update' : 'Add'} archive ${title}: notes.txt`,
+        destShaByName.get('notes.txt') || null,
+        state.config
+      );
+      savedFiles.notes = 'notes.txt';
+      savedFiles.other = 'notes.txt';
+    }
+
+    if (uploadedNewImageBase64 && newImageFilename) {
+      setFormSubmitting(true, 'Uploading Preview...');
+      const imgTargetPath = `${newFolderPath}/${newImageFilename}`;
+      await putGitHubBase64File(
+        imgTargetPath,
+        uploadedNewImageBase64,
+        `${isEditing ? 'Update' : 'Add'} archive ${title}: ${newImageFilename}`,
+        destShaByName.get(newImageFilename) || null,
+        state.config
+      );
+      savedFiles.image = newImageFilename;
+      invalidateImageCachePath(imgTargetPath, state.config);
+      const blob =
+        uploadedNewImageBlob || base64ToBlob(uploadedNewImageBase64, uploadedNewImageMime);
+      storeImageInCaches(imgTargetPath, versionStamp, blob, uploadedNewImageMime, state.config);
+    } else if (copiedImageBase64 && copiedImageFilename) {
+      setFormSubmitting(true, 'Uploading Preview...');
+      const imgTargetPath = `${newFolderPath}/${copiedImageFilename}`;
+      await putGitHubBase64File(
+        imgTargetPath,
+        copiedImageBase64,
+        `Move archive ${title}: ${copiedImageFilename}`,
+        destShaByName.get(copiedImageFilename) || null,
+        state.config
+      );
+      savedFiles.image = copiedImageFilename;
+      invalidateImageCachePath(imgTargetPath, state.config);
+      const blob = copiedImageBlob || base64ToBlob(copiedImageBase64, copiedImageMime);
+      storeImageInCaches(imgTargetPath, versionStamp, blob, copiedImageMime, state.config);
+    }
+
+    if (isEditing && oldFolderPath && oldFolderPath !== newFolderPath) {
+      setFormSubmitting(true, 'Cleaning Old Folder...');
+      await deleteGitHubFolderContents(oldFolderPath, `Move archive ${title}`, state.config);
+      if (oldItem?.files?.image) {
+        invalidateImageCachePath(`${oldFolderPath}/${oldItem.files.image}`, state.config);
+      }
+    }
+  } else {
+    // In-place edit (same folderPath)
+    const existingFolderFiles = await listGitHubFolderFiles(newFolderPath, state.config);
+    const shaByName = new Map(existingFolderFiles.map((f) => [f.name, f.sha]));
+
+    const oldZipName = oldItem?.files?.zip || null;
+    if (zipFile) {
+      setFormSubmitting(true, 'Encoding ZIP...');
+      const encoded = await readFileAsBase64(zipFile);
+      const nextZipName = sanitizeZipFilename(zipFile.name, title);
+      setFormSubmitting(true, `Uploading ZIP (${formatFileSize(zipFile.size)})...`);
+      await putGitHubBase64File(
+        `${newFolderPath}/${nextZipName}`,
+        encoded.base64,
+        `Update archive ${title}: ${nextZipName}`,
+        shaByName.get(nextZipName) || null,
+        state.config
+      );
+      savedFiles.zip = nextZipName;
+      savedFiles.zipSize = zipFile.size;
+
+      if (oldZipName && oldZipName !== nextZipName && shaByName.has(oldZipName)) {
+        setFormSubmitting(true, 'Removing Old ZIP...');
+        await deleteGitHubFile(
+          `${newFolderPath}/${oldZipName}`,
+          `Update archive ${title}: remove old ${oldZipName}`,
+          shaByName.get(oldZipName),
+          state.config
+        );
+      }
+    } else {
+      savedFiles.zip = oldZipName;
+      savedFiles.zipSize = oldItem?.files?.zipSize || 0;
+    }
+
+    const notesSha = shaByName.get('notes.txt') || null;
+    if (notesText.trim()) {
+      setFormSubmitting(true, 'Uploading Notes...');
+      await putGitHubBase64File(
+        `${newFolderPath}/notes.txt`,
+        encodeBase64UTF8(notesText),
+        `Update archive ${title}: notes.txt`,
+        notesSha,
+        state.config
+      );
+      savedFiles.notes = 'notes.txt';
+      savedFiles.other = 'notes.txt';
+    } else if (notesSha) {
+      setFormSubmitting(true, 'Removing notes.txt...');
+      await deleteGitHubFile(
+        `${newFolderPath}/notes.txt`,
+        `Update archive ${title}: remove cleared notes.txt`,
+        notesSha,
+        state.config
+      );
+      savedFiles.notes = null;
+      savedFiles.other = null;
+    }
+
+    const oldImgName = oldItem?.files?.image || null;
+    if (uploadedNewImageBase64 && newImageFilename) {
+      setFormSubmitting(true, 'Uploading Preview...');
+      const imgTargetPath = `${newFolderPath}/${newImageFilename}`;
+      await putGitHubBase64File(
+        imgTargetPath,
+        uploadedNewImageBase64,
+        `Update archive ${title}: ${newImageFilename}`,
+        shaByName.get(newImageFilename) || null,
+        state.config
+      );
+      savedFiles.image = newImageFilename;
+
+      if (oldImgName && oldImgName !== newImageFilename && shaByName.has(oldImgName)) {
+        setFormSubmitting(true, 'Removing Old Preview...');
+        await deleteGitHubFile(
+          `${newFolderPath}/${oldImgName}`,
+          `Update archive ${title}: remove old ${oldImgName}`,
+          shaByName.get(oldImgName),
+          state.config
+        );
+        invalidateImageCachePath(`${newFolderPath}/${oldImgName}`, state.config);
+      }
+
+      invalidateImageCachePath(imgTargetPath, state.config);
+      const blob =
+        uploadedNewImageBlob || base64ToBlob(uploadedNewImageBase64, uploadedNewImageMime);
+      storeImageInCaches(imgTargetPath, versionStamp, blob, uploadedNewImageMime, state.config);
+    } else if (state.removeExistingImage) {
+      if (oldImgName && shaByName.has(oldImgName)) {
+        setFormSubmitting(true, 'Removing Preview...');
+        await deleteGitHubFile(
+          `${newFolderPath}/${oldImgName}`,
+          `Update archive ${title}: remove preview image`,
+          shaByName.get(oldImgName),
+          state.config
+        );
+        invalidateImageCachePath(`${newFolderPath}/${oldImgName}`, state.config);
+      }
+      savedFiles.image = null;
+    } else {
+      savedFiles.image = oldImgName;
+      if (oldImgName && oldItem) {
+        const unchangedPath = `${newFolderPath}/${oldImgName}`;
+        const prevKey = buildImageCacheKey(
+          unchangedPath,
+          getItemImageVersionStamp(oldItem),
+          state.config
+        );
+        const prevMem = state.imageCache.get(prevKey);
+        const prevIdb = !prevMem ? await idbGetImage(prevKey) : null;
+        const existingBlob = prevMem?.blob || prevIdb?.blob || null;
+        if (existingBlob) {
+          const mime =
+            prevMem?.mime || prevIdb?.mime || existingBlob.type || getMimeFromPath(unchangedPath);
+          storeImageInCaches(unchangedPath, versionStamp, existingBlob, mime, state.config);
+        }
+      }
+    }
+  }
+
+  return savedFiles;
+}
+
 async function handleSectionFormSubmit(event) {
   event.preventDefault();
   if (state.isSaving || state.isLoadingEditCode) return;
@@ -3831,19 +7026,30 @@ async function handleSectionFormSubmit(event) {
 
   const title = dom.sectionTitle.value.trim();
   const newType = normalizeTypeKey(state.formType);
+  const isArchive = newType === 'archive';
   const rawCategory =
     dom.sectionCategory.value === ADD_NEW_CATEGORY_VALUE
       ? state.lastValidCategory
       : dom.sectionCategory.value;
   const category = normalizeCategoryName(rawCategory);
-  // Automatically clean, normalize, and deduplicate tags
-  const tags = parseTagsInput(dom.sectionTags.value);
-  dom.sectionTags.value = tags.join(', ');
+  // Commit any unconfirmed text in the tag combobox, then read sanitized/deduplicated tags
+  let tags = [];
+  if (sectionTagCombobox) {
+    sectionTagCombobox.commitPendingInput();
+    sectionTagCombobox.close();
+    tags = sectionTagCombobox.getTags();
+  } else {
+    tags = parseTagsInput(dom.sectionTags.value);
+    dom.sectionTags.value = tags.join(', ');
+  }
+
+  const archiveVersion = isArchive && dom.archiveVersion ? dom.archiveVersion.value.trim() : '';
+  const archiveDemoUrl = isArchive && dom.archiveDemoUrl ? dom.archiveDemoUrl.value.trim() : '';
 
   const codeValues = {
-    html: dom.sectionHtml.value,
-    css: dom.sectionCss.value,
-    js: dom.sectionJs.value,
+    html: isArchive ? '' : dom.sectionHtml.value,
+    css: isArchive ? '' : dom.sectionCss.value,
+    js: isArchive ? '' : dom.sectionJs.value,
     other: dom.sectionOther.value,
   };
 
@@ -3856,32 +7062,46 @@ async function handleSectionFormSubmit(event) {
     return;
   }
 
-  const hasAnyCode = CODE_FILE_SLOTS.some((slot) => codeValues[slot.key].trim().length > 0);
-  const willKeepExistingImage = Boolean(
-    !state.removeExistingImage && (state.existingImagePath || state.existingImageUrl)
-  );
-  if (!hasAnyCode && !state.selectedImageFile && !willKeepExistingImage) {
-    showToast(
-      'No content provided',
-      'Add code in at least one editor field (HTML, CSS, JS, or Notes) before saving.',
-      'warning'
+  if (isArchive) {
+    if (archiveDemoUrl && !isSafeExternalUrl(archiveDemoUrl)) {
+      showToast('Invalid Demo URL', 'Please enter a valid http:// or https:// URL.', 'error');
+      dom.archiveDemoUrl?.focus();
+      return;
+    }
+    if (!isEditing && !state.selectedZipFile) {
+      showToast('ZIP file required', 'Select a .zip archive file (up to 25 MB) before uploading.', 'error');
+      return;
+    }
+    if (state.selectedZipFile && state.selectedZipFile.size > MAX_ZIP_BYTES) {
+      showToast('ZIP exceeds 25 MB limit', 'Select a .zip archive smaller than 25 MB.', 'error');
+      return;
+    }
+  } else {
+    const hasAnyCode = CODE_FILE_SLOTS.some((slot) => codeValues[slot.key].trim().length > 0);
+    const willKeepExistingImage = Boolean(
+      !state.removeExistingImage && (state.existingImagePath || state.existingImageUrl)
     );
-    return;
+    if (!hasAnyCode && !state.selectedImageFile && !willKeepExistingImage) {
+      showToast(
+        'No content provided',
+        'Add code in at least one editor field (HTML, CSS, JS, or Notes) before saving.',
+        'warning'
+      );
+      return;
+    }
   }
 
   try {
     setFormSubmitting(true, 'Syncing manifest...');
     const latestManifestRes = await fetchManifestFromGitHub(state.config);
-    const mergedCustomCategories = normalizeCustomCategories({
-      section: [
-        ...(latestManifestRes.manifest.customCategories?.section || []),
-        ...(state.manifest.customCategories?.section || []),
-      ],
-      page: [
-        ...(latestManifestRes.manifest.customCategories?.page || []),
-        ...(state.manifest.customCategories?.page || []),
-      ],
+    const customCatDraft = {};
+    INDEX_TYPE_KEYS.forEach((k) => {
+      customCatDraft[k] = [
+        ...(latestManifestRes.manifest.customCategories?.[k] || []),
+        ...(state.manifest.customCategories?.[k] || []),
+      ];
     });
+    const mergedCustomCategories = normalizeCustomCategories(customCatDraft);
 
     // Prepare compressed WebP (or fallback) preview image binary if selected
     let uploadedNewImageBase64 = null;
@@ -3913,9 +7133,9 @@ async function handleSectionFormSubmit(event) {
     const nowIso = new Date().toISOString();
 
     // =========================================================================
-    // PATH A: Legacy single-file data.json (if user hasn't clicked Migrate Now)
+    // PATH A: Legacy single-file data.json (only for non-archive items)
     // =========================================================================
-    if (latestManifestRes.isLegacy && latestManifestRes.legacyItemsByType) {
+    if (!isArchive && latestManifestRes.isLegacy && latestManifestRes.legacyItemsByType) {
       const legacyItems = [
         ...(latestManifestRes.legacyItemsByType.section || []),
         ...(latestManifestRes.legacyItemsByType.page || []),
@@ -4002,6 +7222,7 @@ async function handleSectionFormSubmit(event) {
 
       closeModal(dom.sectionFormModal);
       renderAll();
+      refreshRepoSize({ cfg: state.config });
       if (isEditing && state.viewingItemId === savedItem.id && !dom.viewerModal.hidden) {
         state.viewerLoadedCode = { ...codeValues };
         renderViewerContent(savedItem);
@@ -4015,7 +7236,7 @@ async function handleSectionFormSubmit(event) {
     }
 
     // =========================================================================
-    // PATH B: Modern v2 Manifest + Type-Wise Split JSON Indexes
+    // PATH B: Modern v2 Manifest + Type-Wise Split JSON Indexes (Sections, Pages, Archives)
     // =========================================================================
     const oldItemInMemory = isEditing ? findLoadedItemById(editingId) : null;
     const oldType = oldItemInMemory ? oldItemInMemory.type : newType;
@@ -4045,25 +7266,41 @@ async function handleSectionFormSubmit(event) {
       editingId || null
     );
 
-    const savedFiles = await syncFolderFilesOnGitHub({
-      isEditing,
-      oldItem,
-      oldFolderPath,
-      newFolderPath,
-      title,
-      codeValues,
-      uploadedNewImageBase64,
-      uploadedNewImageMime,
-      uploadedNewImageBlob,
-      newImageFilename,
-      versionStamp: nowIso,
-    });
+    const savedFiles = isArchive
+      ? await syncArchiveFolderFilesOnGitHub({
+          isEditing,
+          oldItem,
+          oldFolderPath,
+          newFolderPath,
+          title,
+          notesText: codeValues.other,
+          zipFile: state.selectedZipFile,
+          uploadedNewImageBase64,
+          uploadedNewImageMime,
+          uploadedNewImageBlob,
+          newImageFilename,
+          versionStamp: nowIso,
+        })
+      : await syncFolderFilesOnGitHub({
+          isEditing,
+          oldItem,
+          oldFolderPath,
+          newFolderPath,
+          title,
+          codeValues,
+          uploadedNewImageBase64,
+          uploadedNewImageMime,
+          uploadedNewImageBlob,
+          newImageFilename,
+          versionStamp: nowIso,
+        });
 
     const savedItem = normalizeItem({
       id: isEditing ? oldItem.id : generateId(),
       type: newType,
       title,
       category,
+      ...(isArchive ? { version: archiveVersion, demoUrl: archiveDemoUrl } : {}),
       tags,
       folderPath: newFolderPath,
       files: savedFiles,
@@ -4170,14 +7407,28 @@ async function handleSectionFormSubmit(event) {
 
     closeModal(dom.sectionFormModal);
     renderAll();
+    refreshRepoSize({ cfg: state.config });
 
     if (isEditing && state.viewingItemId === savedItem.id && !dom.viewerModal.hidden) {
-      state.viewerLoadedCode = { ...codeValues };
-      renderViewerContent(savedItem);
+      if (isArchive) {
+        state.viewerArchiveNotes = codeValues.other;
+        state.isLoadingArchiveNotes = false;
+        renderViewerHeaderAndImage(savedItem);
+        renderArchiveDetailPanel(savedItem);
+      } else {
+        state.viewerLoadedCode = { ...codeValues };
+        renderViewerContent(savedItem);
+      }
     }
 
     showToast(
-      isEditing ? 'Item updated on GitHub' : 'Item pushed to GitHub',
+      isArchive
+        ? isEditing
+          ? 'Archive updated on GitHub'
+          : 'Archive uploaded to GitHub'
+        : isEditing
+          ? 'Item updated on GitHub'
+          : 'Item pushed to GitHub',
       `Saved to ${newFolderPath}/ and updated ${INDEX_TYPES[newType].indexPath}.`,
       'success'
     );
@@ -4186,7 +7437,11 @@ async function handleSectionFormSubmit(event) {
   } finally {
     setFormSubmitting(
       false,
-      isEditing ? 'Update & Push to GitHub' : 'Save & Push to GitHub'
+      isEditing
+        ? 'Update & Push to GitHub'
+        : isArchive
+          ? 'Upload & Push to GitHub'
+          : 'Save & Push to GitHub'
     );
   }
 }
@@ -4483,15 +7738,31 @@ function setViewerFullscreen(enabled) {
 }
 
 function syncViewerLayoutMode() {
-  const isPreview = state.activeViewerTab === 'preview';
+  const item = findLoadedItemById(state.viewingItemId);
+  const isArchive = item?.type === 'archive';
+  const isPreview = !isArchive && state.activeViewerTab === 'preview';
+
   if (dom.viewerDialog) {
     dom.viewerDialog.classList.toggle('is-preview-mode', isPreview);
+    dom.viewerDialog.classList.toggle('is-archive-mode', isArchive);
+  }
+  if (dom.viewerCodeRightWrap) {
+    dom.viewerCodeRightWrap.hidden = isArchive;
+  }
+  if (dom.viewerArchivePanel) {
+    dom.viewerArchivePanel.hidden = !isArchive;
+  }
+  if (dom.viewerOpenLiveBtn) {
+    dom.viewerOpenLiveBtn.hidden = isArchive;
+  }
+  if (dom.viewerLaunchLiveBtn) {
+    dom.viewerLaunchLiveBtn.hidden = isArchive;
   }
   if (dom.viewerHeaderPathRow) {
     dom.viewerHeaderPathRow.hidden = !isPreview;
   }
   if (dom.viewerFileSubheader) {
-    dom.viewerFileSubheader.hidden = isPreview;
+    dom.viewerFileSubheader.hidden = isPreview || isArchive;
   }
   if (dom.viewerTabsPreviewInfo) {
     dom.viewerTabsPreviewInfo.hidden = !isPreview;
@@ -4549,6 +7820,9 @@ function startPreviewResize(event, handleEl) {
     window.removeEventListener('pointermove', onPointerMove);
     window.removeEventListener('pointerup', stopResize);
     window.removeEventListener('pointercancel', stopResize);
+    if (activePreviewResizeCleanup === stopResize) {
+      activePreviewResizeCleanup = null;
+    }
 
     state.isResizingPreview = false;
     document.body.classList.remove('is-resizing-preview');
@@ -4564,6 +7838,7 @@ function startPreviewResize(event, handleEl) {
     }
   };
 
+  activePreviewResizeCleanup = stopResize;
   window.addEventListener('pointermove', onPointerMove);
   window.addEventListener('pointerup', stopResize);
   window.addEventListener('pointercancel', stopResize);
@@ -4743,6 +8018,89 @@ function getPreferredInitialTab(item, code = null) {
   return 'html';
 }
 
+function renderArchiveDetailPanel(item) {
+  if (!item || item.type !== 'archive' || !dom.viewerArchivePanel) return;
+
+  if (dom.archiveDetailFilename) {
+    dom.archiveDetailFilename.textContent = item.files?.zip || 'No ZIP attached';
+  }
+  if (dom.archiveDetailSize) {
+    const sizeText = item.files?.zipSize ? formatFileSize(item.files.zipSize) : 'Size unknown';
+    dom.archiveDetailSize.textContent = `${sizeText} · ZIP Archive`;
+  }
+  if (dom.archiveDetailVersionBadge) {
+    if (item.version) {
+      dom.archiveDetailVersionBadge.textContent = item.version;
+      dom.archiveDetailVersionBadge.hidden = false;
+    } else {
+      dom.archiveDetailVersionBadge.textContent = '';
+      dom.archiveDetailVersionBadge.hidden = true;
+    }
+  }
+  if (dom.archiveDetailDemoBtn) {
+    const safeDemoHref = sanitizeExternalUrl(item.demoUrl);
+    if (safeDemoHref) {
+      dom.archiveDetailDemoBtn.href = safeDemoHref;
+      dom.archiveDetailDemoBtn.setAttribute('target', '_blank');
+      dom.archiveDetailDemoBtn.setAttribute('rel', 'noopener noreferrer');
+      dom.archiveDetailDemoBtn.hidden = false;
+    } else {
+      dom.archiveDetailDemoBtn.href = '#';
+      dom.archiveDetailDemoBtn.hidden = true;
+    }
+  }
+  if (dom.archiveDetailDownloadBtn) {
+    const isBusy = state.downloadingItemIds.has(item.id);
+    setArchiveDownloadButtonBusy(dom.archiveDetailDownloadBtn, isBusy);
+    if (!item.files?.zip) {
+      dom.archiveDetailDownloadBtn.disabled = true;
+    }
+  }
+
+  if (state.isLoadingArchiveNotes) {
+    if (dom.archiveNotesLoading) dom.archiveNotesLoading.hidden = false;
+    if (dom.archiveNotesSurface) dom.archiveNotesSurface.hidden = true;
+    if (dom.copyArchiveNotesBtn) dom.copyArchiveNotesBtn.disabled = true;
+    return;
+  }
+
+  if (dom.archiveNotesLoading) dom.archiveNotesLoading.hidden = true;
+  if (dom.archiveNotesSurface) dom.archiveNotesSurface.hidden = false;
+
+  const notes = state.viewerArchiveNotes || '';
+  if (!notes.trim()) {
+    if (dom.archiveNotesEmpty) dom.archiveNotesEmpty.hidden = false;
+    if (dom.archiveNotesContent) {
+      dom.archiveNotesContent.hidden = true;
+      dom.archiveNotesContent.textContent = '';
+    }
+    if (dom.copyArchiveNotesBtn) dom.copyArchiveNotesBtn.disabled = true;
+  } else {
+    if (dom.archiveNotesEmpty) dom.archiveNotesEmpty.hidden = true;
+    if (dom.archiveNotesContent) {
+      dom.archiveNotesContent.hidden = false;
+      dom.archiveNotesContent.textContent = notes;
+    }
+    if (dom.copyArchiveNotesBtn) dom.copyArchiveNotesBtn.disabled = false;
+  }
+}
+
+async function copyArchiveNotes() {
+  const notes = state.viewerArchiveNotes || '';
+  if (!notes.trim()) return;
+  const copied = await copyTextToClipboard(notes);
+  if (copied) {
+    const orig = dom.copyArchiveNotesLabel.textContent;
+    dom.copyArchiveNotesLabel.textContent = 'Copied';
+    showToast('Notes copied', 'Copied archive notes to clipboard.', 'success', 2400);
+    window.setTimeout(() => {
+      dom.copyArchiveNotesLabel.textContent = orig;
+    }, 1800);
+  } else {
+    showToast('Copy failed', 'Clipboard access was blocked by the browser.', 'error');
+  }
+}
+
 async function openViewerModal(itemId) {
   const item = findLoadedItemById(itemId);
   if (!item) return;
@@ -4752,10 +8110,56 @@ async function openViewerModal(itemId) {
   setPreviewViewport('desktop');
 
   state.viewingItemId = item.id;
-  state.activeViewerTab = getPreferredInitialTab(item);
   state.viewerTabLockedByUser = false;
   state.viewerHasPreviewImage = false;
   state.viewerLoadedCode = null;
+  state.viewerArchiveNotes = '';
+  state.isLoadingArchiveNotes = false;
+
+  if (item.type === 'archive') {
+    state.activeViewerTab = 'other';
+    state.isLoadingViewerCode = false;
+    const hasNotes = Boolean(item.files?.notes || item.files?.other);
+    const cacheKey = getItemCacheKey(item);
+    const cachedNotes = state.codeCache.get(cacheKey)?.other;
+
+    if (!hasNotes) {
+      state.viewerArchiveNotes = '';
+      state.isLoadingArchiveNotes = false;
+    } else if (typeof cachedNotes === 'string') {
+      state.viewerArchiveNotes = cachedNotes;
+      state.isLoadingArchiveNotes = false;
+    } else {
+      state.isLoadingArchiveNotes = true;
+    }
+
+    syncViewerLayoutMode();
+    renderViewerHeaderAndImage(item);
+    renderArchiveDetailPanel(item);
+    openModal(dom.viewerModal);
+
+    if (state.isLoadingArchiveNotes && item.folderPath) {
+      try {
+        const notesFilename = item.files.notes || item.files.other;
+        const text = await fetchGitHubTextFile(`${item.folderPath}/${notesFilename}`, state.config);
+        if (state.viewingItemId !== item.id) return;
+        state.viewerArchiveNotes = typeof text === 'string' ? text : '';
+        state.codeCache.set(cacheKey, { html: '', css: '', js: '', other: state.viewerArchiveNotes });
+      } catch (err) {
+        if (state.viewingItemId !== item.id) return;
+        state.viewerArchiveNotes = '';
+        showToast('Failed to load notes', err.message, 'error', 5000);
+      } finally {
+        if (state.viewingItemId === item.id) {
+          state.isLoadingArchiveNotes = false;
+          renderArchiveDetailPanel(item);
+        }
+      }
+    }
+    return;
+  }
+
+  state.activeViewerTab = getPreferredInitialTab(item);
   state.isLoadingViewerCode = !item.isLegacy && !state.codeCache.has(getItemCacheKey(item));
 
   syncViewerLayoutMode();
@@ -4850,11 +8254,18 @@ function updateViewerLeftMeta(item, code = state.viewerLoadedCode) {
 
   dom.viewerLeftMeta.textContent = '';
 
-  const typeLabel = item.type === 'page' ? 'Full Page' : 'UI Section';
+  const isArchive = item.type === 'archive';
+  const typeLabel = isArchive
+    ? 'ZIP Archive'
+    : item.type === 'page'
+      ? 'Full Page'
+      : 'UI Section';
   const lastDate = formatDate(item.updatedAt || item.createdAt);
 
   let sizeText = 'Loading...';
-  if (code) {
+  if (isArchive) {
+    sizeText = item.files?.zipSize ? formatFileSize(item.files.zipSize) : '—';
+  } else if (code) {
     const totalChars =
       (code.html || '').length +
       (code.css || '').length +
@@ -4875,7 +8286,7 @@ function updateViewerLeftMeta(item, code = state.viewerLoadedCode) {
   const segments = [
     ['Type:', typeLabel],
     ['Size:', sizeText],
-    ['Last commit:', lastDate],
+    [isArchive ? 'Saved:' : 'Last commit:', lastDate],
   ];
 
   segments.forEach(([label, value], index) => {
@@ -4898,6 +8309,20 @@ function renderViewerEmptyFiles(item) {
   if (!dom.viewerEmptyFilesList) return;
   dom.viewerEmptyFilesList.textContent = '';
 
+  if (item.type === 'archive') {
+    const pills = [];
+    if (item.files?.zip) pills.push(item.files.zip);
+    if (item.files?.notes || item.files?.other) pills.push(item.files.notes || item.files.other);
+    if (pills.length === 0) pills.push('ZIP Archive');
+    pills.forEach((name) => {
+      const chip = document.createElement('span');
+      chip.className = 'viewer-empty-file-pill';
+      chip.textContent = name;
+      dom.viewerEmptyFilesList.appendChild(chip);
+    });
+    return;
+  }
+
   const activeSlots = CODE_FILE_SLOTS.filter((slot) => Boolean(item.files?.[slot.key]));
   if (activeSlots.length === 0) {
     const fallback = document.createElement('span');
@@ -4917,10 +8342,13 @@ function renderViewerEmptyFiles(item) {
 
 function renderViewerHeaderAndImage(item) {
   const isPage = item.type === 'page';
+  const isArchive = item.type === 'archive';
   dom.viewerTitle.textContent = item.title;
 
   dom.viewerTypeBadge.textContent = INDEX_TYPES[item.type]?.label || 'Section';
-  dom.viewerTypeBadge.className = `item-badge ${isPage ? 'item-badge-page' : 'item-badge-section'}`;
+  dom.viewerTypeBadge.className = `item-badge ${
+    isArchive ? 'item-badge-archive' : isPage ? 'item-badge-page' : 'item-badge-section'
+  }`;
   dom.viewerCategoryBadge.textContent = normalizeCategoryName(item.category);
 
   const folderDisplay = item.folderPath
@@ -4941,6 +8369,17 @@ function renderViewerHeaderAndImage(item) {
   dateNode.className = 'tabular-nums';
   dateNode.textContent = `Saved ${formatDate(item.createdAt)}`;
   dom.viewerMeta.appendChild(dateNode);
+
+  if (isArchive && item.version) {
+    const sep = document.createElement('span');
+    sep.setAttribute('aria-hidden', 'true');
+    sep.textContent = '·';
+    dom.viewerMeta.appendChild(sep);
+
+    const verNode = document.createElement('span');
+    verNode.textContent = item.version;
+    dom.viewerMeta.appendChild(verNode);
+  }
 
   if (item.tags.length > 0) {
     const sep = document.createElement('span');
@@ -5280,15 +8719,12 @@ async function handleConfirmDelete() {
     }
 
     closeModal(dom.deleteModal);
-    if (state.viewingItemId === targetId) {
-      state.viewingItemId = null;
-      state.viewerLoadedCode = null;
-      cleanupLivePreview();
-      setViewerFullscreen(false);
-      closeModal(dom.viewerModal);
+    if (state.viewingItemId === targetId || (dom.viewerModal && !dom.viewerModal.hidden)) {
+      closeAllViewModals();
     }
 
     renderAll();
+    refreshRepoSize({ cfg: state.config });
     showToast(
       'Item deleted',
       `Removed "${title}" and cleaned up its GitHub folder.`,
@@ -5338,13 +8774,38 @@ function bindEvents() {
   dom.brandResetLink.addEventListener('click', (e) => {
     e.preventDefault();
     resetFilters();
-    setActiveView('all');
+    setActiveView(getDefaultViewForWorkspace());
   });
 
-  // 3-View Sidebar Navigation (Lazy-Loads Per View)
+  // Sidebar Workspace Switcher Dropdown
+  if (dom.workspaceSwitcherBtn) {
+    dom.workspaceSwitcherBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      toggleWorkspaceSwitcher();
+    });
+  }
+  if (dom.openWorkspaceManagerFromMenuBtn) {
+    dom.openWorkspaceManagerFromMenuBtn.addEventListener('click', () => {
+      openWorkspaceManagerModal({ mode: 'new' });
+    });
+  }
+  document.addEventListener('click', (e) => {
+    if (
+      state.workspaceSwitcherOpen &&
+      dom.workspaceSwitcherWrap &&
+      !dom.workspaceSwitcherWrap.contains(e.target)
+    ) {
+      closeWorkspaceSwitcher();
+    }
+  });
+
+  // Mode-Aware Sidebar Navigation (Lazy-Loads Per View)
   dom.navAllItemsBtn.addEventListener('click', () => setActiveView('all'));
   dom.navSectionsBtn.addEventListener('click', () => setActiveView('section'));
   dom.navPagesBtn.addEventListener('click', () => setActiveView('page'));
+  if (dom.navArchivesBtn) {
+    dom.navArchivesBtn.addEventListener('click', () => setActiveView('archive'));
+  }
 
   // Primary Action Triggers
   dom.navAddItemBtn.addEventListener('click', openAddItemModal);
@@ -5353,7 +8814,12 @@ function bindEvents() {
 
   dom.navSettingsBtn.addEventListener('click', openSettingsModal);
   dom.sidebarConfigBtn.addEventListener('click', openSettingsModal);
-  dom.setupOpenSettingsBtn.addEventListener('click', openSettingsModal);
+  dom.setupOpenSettingsBtn.addEventListener('click', () => openWorkspaceManagerModal({ mode: 'new' }));
+  if (dom.setupImportBackupBtn && dom.importWorkspacesInput) {
+    dom.setupImportBackupBtn.addEventListener('click', () => {
+      dom.importWorkspacesInput.click();
+    });
+  }
   dom.errorSettingsBtn.addEventListener('click', openSettingsModal);
 
   // Manual Sync (Force bypasses browser cache & clears stale code/image caches)
@@ -5373,46 +8839,116 @@ function bindEvents() {
   // One-Click Legacy Migration
   dom.migrateNowBtn.addEventListener('click', handleMigrateLegacyLibrary);
 
-  // Combined Search, Category, Tag & Sort Filters
+  // Combined Search, Category, Tag, Sort & Pagination Controls
   dom.searchInput.addEventListener('input', (e) => {
     state.searchQuery = e.target.value;
+    resetPagination();
     renderAll();
   });
 
   dom.clearSearchBtn.addEventListener('click', () => {
     state.searchQuery = '';
     dom.searchInput.value = '';
+    resetPagination();
     dom.searchInput.focus();
     renderAll();
   });
 
   dom.categoryFilterSelect.addEventListener('change', (e) => {
     state.activeCategory = e.target.value;
+    resetPagination();
     renderAll();
   });
 
   dom.sortSelect.addEventListener('change', (e) => {
     state.sortBy = e.target.value;
+    resetPagination();
     renderAll();
   });
 
+  if (dom.pageSizeSelect) {
+    dom.pageSizeSelect.value = String(state.pageSize);
+    dom.pageSizeSelect.addEventListener('change', (e) => {
+      setPageSize(Number(e.target.value));
+    });
+  }
+
+  if (dom.loadMoreBtn) {
+    dom.loadMoreBtn.addEventListener('click', handleLoadMore);
+  }
+
   dom.clearTagFilterBtn.addEventListener('click', () => {
     state.activeTag = null;
+    resetPagination();
     renderAll();
   });
 
   dom.emptyResetFiltersBtn.addEventListener('click', resetFilters);
 
-  // Settings Modal
+  // Workspace Manager Modal (Settings + Backup + Browser Storage & Cache)
   dom.settingsForm.addEventListener('submit', handleSaveSettings);
   dom.testConnectionBtn.addEventListener('click', handleTestConnection);
   dom.clearSettingsBtn.addEventListener('click', handleClearSettings);
 
+  if (dom.refreshCacheStatsBtn) {
+    dom.refreshCacheStatsBtn.addEventListener('click', () => {
+      refreshBrowserCacheStats();
+    });
+  }
+  if (dom.clearCacheOnlyBtn) {
+    dom.clearCacheOnlyBtn.addEventListener('click', () => {
+      openCacheConfirmModal('clear-cache');
+    });
+  }
+  if (dom.wipeAllDataBtn) {
+    dom.wipeAllDataBtn.addEventListener('click', () => {
+      openCacheConfirmModal('wipe-all');
+    });
+  }
+  if (dom.confirmCacheActionBtn) {
+    dom.confirmCacheActionBtn.addEventListener('click', handleConfirmCacheAction);
+  }
+
+  if (dom.wmNewWorkspaceBtn) {
+    dom.wmNewWorkspaceBtn.addEventListener('click', () => {
+      resetWorkspaceForm();
+      dom.wsName.focus();
+    });
+  }
+
+  if (dom.ghOwner) {
+    dom.ghOwner.addEventListener('input', updateReusePatVisibility);
+  }
+  if (dom.reusePatCheckbox) {
+    dom.reusePatCheckbox.addEventListener('change', () => {
+      const reusing = dom.reusePatCheckbox.checked;
+      dom.ghToken.disabled = reusing;
+      if (dom.ghTokenFieldWrap) {
+        dom.ghTokenFieldWrap.classList.toggle('is-reused', reusing);
+      }
+      if (!reusing) {
+        dom.ghToken.focus();
+      }
+    });
+  }
+
+  if (dom.exportWorkspacesBtn) {
+    dom.exportWorkspacesBtn.addEventListener('click', handleExportWorkspaces);
+  }
+  if (dom.importWorkspacesBtn && dom.importWorkspacesInput) {
+    dom.importWorkspacesBtn.addEventListener('click', () => {
+      dom.importWorkspacesInput.click();
+    });
+    dom.importWorkspacesInput.addEventListener('change', (e) => {
+      const file = e.target.files?.[0];
+      if (file) {
+        handleImportWorkspacesFile(file);
+      }
+    });
+  }
+
   dom.toggleTokenVisibilityBtn.addEventListener('click', () => {
-    const isHidden = dom.ghToken.type === 'password';
-    dom.ghToken.type = isHidden ? 'text' : 'password';
-    dom.toggleTokenVisibilityBtn.textContent = isHidden ? 'Hide' : 'Show';
-    dom.toggleTokenVisibilityBtn.setAttribute('aria-label', isHidden ? 'Hide token' : 'Show token');
+    setTokenVisibility(dom.ghToken.type === 'password');
   });
 
   // Add / Edit Item Form
@@ -5430,6 +8966,7 @@ function bindEvents() {
     }
   });
 
+  initSectionTagCombobox();
   dom.sectionForm.addEventListener('submit', handleSectionFormSubmit);
 
   dom.sectionImageInput.addEventListener('change', (e) => {
@@ -5438,6 +8975,56 @@ function bindEvents() {
       handleSelectedImageFile(file, { source: 'picker' });
     }
   });
+
+  // Archive ZIP File Picker & Drag-and-Drop (Max 25 MB)
+  if (dom.archiveZipInput) {
+    dom.archiveZipInput.addEventListener('change', (e) => {
+      const file = e.target.files?.[0];
+      if (file) {
+        handleSelectedZipFile(file);
+      }
+    });
+  }
+  if (dom.zipDropzone) {
+    ['dragenter', 'dragover'].forEach((evtName) => {
+      dom.zipDropzone.addEventListener(evtName, (e) => {
+        e.preventDefault();
+        dom.zipDropzone.classList.add('is-dragover');
+      });
+    });
+    ['dragleave', 'drop'].forEach((evtName) => {
+      dom.zipDropzone.addEventListener(evtName, (e) => {
+        e.preventDefault();
+        dom.zipDropzone.classList.remove('is-dragover');
+      });
+    });
+    dom.zipDropzone.addEventListener('drop', (e) => {
+      const file = e.dataTransfer?.files?.[0];
+      if (file) {
+        handleSelectedZipFile(file);
+      }
+    });
+  }
+  if (dom.clearZipBtn) {
+    dom.clearZipBtn.addEventListener('click', () => {
+      state.selectedZipFile = null;
+      if (dom.archiveZipInput) dom.archiveZipInput.value = '';
+      if (state.existingZipFilename) {
+        showSelectedZipBox(
+          state.existingZipFilename,
+          state.existingZipSize,
+          'Current ZIP (optional to replace)'
+        );
+        if (dom.zipDropzoneLabel) {
+          dom.zipDropzoneLabel.textContent =
+            'Click or drop a new .zip to replace the current archive (optional)';
+        }
+      } else {
+        if (dom.zipSelectedBox) dom.zipSelectedBox.hidden = true;
+        if (dom.zipDropzoneLabel) dom.zipDropzoneLabel.textContent = DEFAULT_ZIP_DROPZONE_TEXT;
+      }
+    });
+  }
 
   ['dragenter', 'dragover'].forEach((evtName) => {
     dom.imageDropzone.addEventListener(evtName, (e) => {
@@ -5529,6 +9116,18 @@ function bindEvents() {
 
   dom.copyCodeBtn.addEventListener('click', copyCurrentViewerCode);
 
+  if (dom.archiveDetailDownloadBtn) {
+    dom.archiveDetailDownloadBtn.addEventListener('click', () => {
+      const item = findLoadedItemById(state.viewingItemId);
+      if (item && item.type === 'archive') {
+        triggerArchiveDownload(item, dom.archiveDetailDownloadBtn);
+      }
+    });
+  }
+  if (dom.copyArchiveNotesBtn) {
+    dom.copyArchiveNotesBtn.addEventListener('click', copyArchiveNotes);
+  }
+
   if (dom.viewerCopyPathBtn) {
     dom.viewerCopyPathBtn.addEventListener('click', () =>
       copyViewerGitHubPath(dom.viewerCopyPathBtn)
@@ -5547,8 +9146,10 @@ function bindEvents() {
   }
 
   dom.viewerEditBtn.addEventListener('click', () => {
-    if (state.viewingItemId) {
-      openEditItemModal(state.viewingItemId);
+    const itemId = state.viewingItemId;
+    if (itemId) {
+      closeAllViewModals({ preserveScrollLock: true });
+      openEditItemModal(itemId);
     }
   });
 
@@ -5573,8 +9174,10 @@ function bindEvents() {
   }
   if (dom.viewerAddSnapshotBtn) {
     dom.viewerAddSnapshotBtn.addEventListener('click', () => {
-      if (state.viewingItemId) {
-        openEditItemModal(state.viewingItemId);
+      const itemId = state.viewingItemId;
+      if (itemId) {
+        closeAllViewModals({ preserveScrollLock: true });
+        openEditItemModal(itemId);
       }
     });
   }
@@ -5600,13 +9203,10 @@ function bindEvents() {
       const modalEl = modalId ? document.getElementById(modalId) : null;
       if (modalEl) {
         if (modalEl === dom.viewerModal) {
-          closeImageLightbox();
-          cleanupLivePreview();
-          setViewerFullscreen(false);
-          state.viewingItemId = null;
-          state.viewerLoadedCode = null;
+          closeAllViewModals();
+        } else {
+          closeModal(modalEl);
         }
-        closeModal(modalEl);
       }
     });
   });
@@ -5615,27 +9215,37 @@ function bindEvents() {
     overlay.addEventListener('click', (e) => {
       if (e.target === overlay && !state.isSaving && !state.isMigrating) {
         if (overlay === dom.viewerModal) {
-          closeImageLightbox();
-          cleanupLivePreview();
-          setViewerFullscreen(false);
-          state.viewingItemId = null;
-          state.viewerLoadedCode = null;
+          closeAllViewModals();
+        } else {
+          closeModal(overlay);
         }
-        closeModal(overlay);
       }
     });
   });
 
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape' && !state.isSaving && !state.isMigrating) {
+      if (sectionTagCombobox && sectionTagCombobox.isDropdownOpen()) {
+        sectionTagCombobox.close();
+        return;
+      }
+      if (state.workspaceSwitcherOpen) {
+        closeWorkspaceSwitcher();
+        return;
+      }
       if (dom.imageLightboxModal && !dom.imageLightboxModal.hidden) {
         closeImageLightbox();
         return;
       }
-      cleanupLivePreview();
-      setViewerFullscreen(false);
-      state.viewingItemId = null;
-      state.viewerLoadedCode = null;
+      if (dom.cacheConfirmModal && !dom.cacheConfirmModal.hidden) {
+        closeModal(dom.cacheConfirmModal);
+        state.pendingCacheAction = null;
+        return;
+      }
+      if (dom.deleteModal && !dom.deleteModal.hidden) {
+        closeModal(dom.deleteModal);
+        return;
+      }
       closeAllModals();
       closeMobileSidebar();
     }
@@ -5668,6 +9278,8 @@ function toggleTheme() {
 }
 
 function init() {
+  initWorkspaces();
+  state.repoSizeKB = hasRepoConfig() ? readCachedRepoSize(state.config) : null;
   applyTheme(state.theme, { persist: false });
   bindEvents();
   renderAll();
