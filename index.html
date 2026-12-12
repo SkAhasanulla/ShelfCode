@@ -617,9 +617,12 @@
             </div>
           </div>
 
-          <!-- Optional Preview Image Upload -->
+          <!-- Optional Preview Image Upload (Click, Drag & Drop, or Ctrl+V Paste -> Auto WebP) -->
           <div class="form-field">
-            <label for="sectionImageInput" class="form-label">Preview Image (Optional)</label>
+            <div class="code-field-header">
+              <label for="sectionImageInput" class="form-label">Preview Image (Optional)</label>
+              <span class="paste-shortcut-hint">Supports <kbd>Ctrl</kbd>+<kbd>V</kbd> paste · Auto WebP</span>
+            </div>
             <div class="image-upload-row">
               <label for="sectionImageInput" class="upload-dropzone" id="imageDropzone">
                 <input
@@ -633,13 +636,14 @@
                   <circle cx="8.5" cy="8.5" r="1.5"></circle>
                   <polyline points="21 15 16 10 5 21"></polyline>
                 </svg>
-                <span id="uploadDropzoneLabel">Choose or drop a preview image (saved as <code>preview.&lt;ext&gt;</code> in item folder)</span>
+                <span id="uploadDropzoneLabel">Click, drop, or press <strong>Ctrl+V</strong> to attach a preview image (auto-compressed to <code>preview.webp</code>)</span>
               </label>
 
               <div id="imagePreviewBox" class="image-preview-box" hidden>
                 <img id="imagePreviewImg" src="" alt="Selected preview" referrerpolicy="no-referrer" />
                 <div class="image-preview-meta">
                   <span id="imagePreviewName" class="image-preview-name"></span>
+                  <span id="imagePreviewSub" class="image-preview-sub" hidden></span>
                   <button type="button" class="text-btn text-danger" id="removeImageBtn">Remove</button>
                 </div>
               </div>
@@ -723,7 +727,7 @@
     </div>
 
     <!-- =================================================================== -->
-    <!-- MODAL 3: Item Detail & On-Demand Code Viewer                        -->
+    <!-- MODAL 3: Item Detail & 2-Column Code Viewer + Resizable Preview     -->
     <!-- =================================================================== -->
     <div
       id="viewerModal"
@@ -733,7 +737,7 @@
       aria-labelledby="viewerTitle"
       hidden
     >
-      <div class="modal-dialog modal-xl viewer-dialog">
+      <div id="viewerDialog" class="modal-dialog modal-xl viewer-dialog">
         <div class="modal-header viewer-header">
           <div class="viewer-header-info">
             <div class="viewer-title-row">
@@ -741,15 +745,71 @@
               <span id="viewerTypeBadge" class="item-badge"></span>
               <span id="viewerCategoryBadge" class="item-badge item-badge-category"></span>
             </div>
-            <div id="viewerMeta" class="viewer-meta"></div>
-            <div class="viewer-folder-row">
-              <span class="viewer-folder-label">GitHub path:</span>
-              <code id="viewerFolderPath" class="viewer-folder-code"></code>
+            <div class="viewer-header-subrow">
+              <div id="viewerMeta" class="viewer-meta"></div>
+              <!-- Shown in Live Preview mode when the left snapshot column collapses -->
+              <div id="viewerHeaderPathRow" class="viewer-header-path" hidden>
+                <span class="viewer-header-path-sep" aria-hidden="true">·</span>
+                <svg class="viewer-path-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M9 19c-5 1.5-5-2.5-7-3m14 6v-3.87a3.37 3.37 0 0 0-.94-2.61c3.14-.35 6.44-1.54 6.44-7A5.44 5.44 0 0 0 20 4.77 5.07 5.07 0 0 0 19.91 1S18.73.65 16 2.48a13.38 13.38 0 0 0-7 0C6.27.65 5.09 1 5.09 1A5.07 5.07 0 0 0 5 4.77a5.44 5.44 0 0 0-1.5 3.78c0 5.42 3.3 6.61 6.44 7A3.37 3.37 0 0 0 9 18.13V22"></path>
+                </svg>
+                <code id="viewerHeaderFolderPath" class="viewer-header-path-code"></code>
+                <button
+                  type="button"
+                  class="viewer-path-copy-btn"
+                  id="viewerHeaderCopyPathBtn"
+                  aria-label="Copy GitHub path"
+                  title="Copy GitHub path"
+                >
+                  <svg class="icon-copy" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
+                    <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
+                  </svg>
+                  <svg class="icon-check" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <polyline points="20 6 9 17 4 12"></polyline>
+                  </svg>
+                </button>
+              </div>
             </div>
           </div>
+
           <div class="viewer-header-actions">
-            <button type="button" class="btn btn-secondary btn-sm" id="viewerEditBtn">Edit</button>
-            <button type="button" class="btn btn-danger-ghost btn-sm" id="viewerDeleteBtn">Delete</button>
+            <button type="button" class="btn btn-secondary btn-sm" id="viewerEditBtn">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M12 20h9"></path>
+                <path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"></path>
+              </svg>
+              <span>Edit</span>
+            </button>
+            <button type="button" class="btn btn-danger-ghost btn-sm" id="viewerDeleteBtn">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polyline points="3 6 5 6 21 6"></polyline>
+                <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
+              </svg>
+              <span>Delete</span>
+            </button>
+            <span class="viewer-actions-divider" aria-hidden="true"></span>
+            <button
+              type="button"
+              class="icon-btn viewer-fullscreen-btn"
+              id="viewerFullscreenBtn"
+              aria-label="Expand to Fullscreen"
+              aria-pressed="false"
+              title="Expand to Fullscreen"
+            >
+              <svg class="icon-expand" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polyline points="15 3 21 3 21 9"></polyline>
+                <polyline points="9 21 3 21 3 15"></polyline>
+                <line x1="21" y1="3" x2="14" y2="10"></line>
+                <line x1="3" y1="21" x2="10" y2="14"></line>
+              </svg>
+              <svg class="icon-compress" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polyline points="4 14 10 14 10 20"></polyline>
+                <polyline points="20 10 14 10 14 4"></polyline>
+                <line x1="14" y1="10" x2="21" y2="3"></line>
+                <line x1="3" y1="21" x2="10" y2="14"></line>
+              </svg>
+            </button>
             <button type="button" class="icon-btn" data-close-modal="viewerModal" aria-label="Close code viewer">
               <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <line x1="18" y1="6" x2="6" y2="18"></line>
@@ -760,153 +820,308 @@
         </div>
 
         <div class="viewer-body">
-          <!-- Optional uploaded preview image banner -->
-          <div id="viewerImageWrap" class="viewer-image-wrap" hidden>
-            <img id="viewerImage" src="" alt="" referrerpolicy="no-referrer" />
-          </div>
+          <div id="viewerWorkspace" class="viewer-workspace">
+            <!-- LEFT COLUMN (~40%): Snapshot, GitHub Path Box, Compact Metadata -->
+            <aside id="viewerLeftCol" class="viewer-left-col" aria-label="Item snapshot and repository details">
+              <div class="viewer-snapshot-section">
+                <div class="viewer-snapshot-header">
+                  <span class="viewer-snapshot-label">Preview Snapshot</span>
+                  <span id="viewerSnapshotStatus" class="viewer-snapshot-status is-empty">No Snapshot</span>
+                </div>
 
-          <!-- Code & Live Preview Tabs -->
-          <div class="viewer-tabs-bar">
-            <div class="tabs-list" role="tablist" aria-label="Code files">
-              <button type="button" class="tab-btn is-active" role="tab" aria-selected="true" data-viewer-tab="html">
-                HTML
-              </button>
-              <button type="button" class="tab-btn" role="tab" aria-selected="false" data-viewer-tab="css">
-                CSS
-              </button>
-              <button type="button" class="tab-btn" role="tab" aria-selected="false" data-viewer-tab="js">
-                JS
-              </button>
-              <button type="button" class="tab-btn" role="tab" aria-selected="false" data-viewer-tab="other">
-                Others
-              </button>
-              <button type="button" class="tab-btn" role="tab" aria-selected="false" data-viewer-tab="preview">
-                Live Preview
-              </button>
-            </div>
+                <!-- Populated Preview Image Frame -->
+                <div id="viewerSnapshotMedia" class="viewer-snapshot-media" hidden>
+                  <div class="viewer-snapshot-frame">
+                    <div id="viewerSnapshotViewport" class="viewer-snapshot-viewport">
+                      <button
+                        type="button"
+                        id="viewerImageTrigger"
+                        class="viewer-snapshot-img-btn"
+                        aria-label="Open full-size preview image"
+                        title="Click to zoom full preview"
+                      >
+                        <img id="viewerImage" src="" alt="" referrerpolicy="no-referrer" />
+                      </button>
+                    </div>
+                    <div class="viewer-snapshot-float-actions">
+                      <button
+                        type="button"
+                        class="snapshot-float-btn"
+                        id="viewerImageZoomBtn"
+                        title="Open full-size preview"
+                      >
+                        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                          <circle cx="11" cy="11" r="8"></circle>
+                          <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+                          <line x1="11" y1="8" x2="11" y2="14"></line>
+                          <line x1="8" y1="11" x2="14" y2="11"></line>
+                        </svg>
+                        <span>Zoom</span>
+                      </button>
+                      <button
+                        type="button"
+                        class="snapshot-float-btn snapshot-float-btn-primary"
+                        id="viewerOpenLiveBtn"
+                        title="Switch to Live Preview"
+                      >
+                        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                          <polygon points="5 3 19 12 5 21 5 3"></polygon>
+                        </svg>
+                        <span>Open Live</span>
+                      </button>
+                    </div>
+                  </div>
+                </div>
 
-            <div class="viewer-tab-tools">
-              <span id="viewerCodeInfo" class="code-metric tabular-nums"></span>
-              <button type="button" class="btn btn-secondary btn-sm" id="copyCodeBtn">
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
-                  <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
-                </svg>
-                <span id="copyCodeBtnLabel">Copy Code</span>
-              </button>
-            </div>
-          </div>
-
-          <!-- On-demand Loading Overlay inside Viewer -->
-          <div id="viewerLoadingState" class="viewer-loading-state" hidden>
-            <span class="inline-spinner" aria-hidden="true"></span>
-            <span>Fetching code files from GitHub...</span>
-          </div>
-
-          <!-- Code Output Surface -->
-          <div id="viewerCodeSurface" class="code-viewer-surface">
-            <div id="viewerCodeEmpty" class="code-empty-message" hidden>
-              No code saved in this file.
-            </div>
-            <div id="viewerCodeFrame" class="code-frame">
-              <div id="viewerLineNumbers" class="line-numbers tabular-nums" aria-hidden="true"></div>
-              <pre class="code-pre"><code id="viewerCodeContent"></code></pre>
-            </div>
-          </div>
-
-          <!-- Smart Universal Live Preview Surface -->
-          <div id="viewerPreviewSurface" class="preview-surface" hidden>
-            <div class="preview-toolbar">
-              <div class="preview-viewport-group" role="group" aria-label="Preview viewport width">
-                <button
-                  type="button"
-                  class="preview-vp-btn is-active"
-                  data-preview-viewport="desktop"
-                  aria-pressed="true"
-                >
-                  Desktop (100%)
-                </button>
-                <button
-                  type="button"
-                  class="preview-vp-btn"
-                  data-preview-viewport="tablet"
-                  aria-pressed="false"
-                >
-                  Tablet (768px)
-                </button>
-                <button
-                  type="button"
-                  class="preview-vp-btn"
-                  data-preview-viewport="mobile"
-                  aria-pressed="false"
-                >
-                  Mobile (390px)
-                </button>
+                <!-- Empty Snapshot Card -->
+                <div id="viewerSnapshotEmpty" class="viewer-snapshot-empty">
+                  <div class="viewer-snapshot-empty-icon" aria-hidden="true">
+                    <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+                      <rect x="3" y="3" width="18" height="18" rx="2" ry="2"></rect>
+                      <circle cx="8.5" cy="8.5" r="1.5"></circle>
+                      <polyline points="21 15 16 10 5 21"></polyline>
+                    </svg>
+                  </div>
+                  <p class="viewer-snapshot-empty-title">No preview snapshot uploaded</p>
+                  <div id="viewerEmptyFilesList" class="viewer-empty-files"></div>
+                  <div class="viewer-snapshot-empty-actions">
+                    <button type="button" class="btn btn-primary btn-sm" id="viewerLaunchLiveBtn">
+                      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <polygon points="5 3 19 12 5 21 5 3"></polygon>
+                      </svg>
+                      <span>Launch Live Preview</span>
+                    </button>
+                    <button type="button" class="btn btn-secondary btn-sm" id="viewerAddSnapshotBtn">
+                      <span>Add Snapshot</span>
+                    </button>
+                  </div>
+                </div>
               </div>
 
-              <div class="preview-toolbar-actions">
-                <button type="button" class="btn btn-secondary btn-sm" id="previewReloadBtn">
-                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                    <polyline points="23 4 23 10 17 10"></polyline>
-                    <polyline points="1 20 1 14 7 14"></polyline>
-                    <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path>
+              <!-- Bottom-Anchored Repository Path & Metadata Footer -->
+              <div class="viewer-left-footer">
+                <!-- GitHub Path Copy Box -->
+                <div class="viewer-path-section">
+                  <span class="viewer-path-label">GitHub path</span>
+                  <div class="viewer-path-field">
+                    <svg class="viewer-path-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <path d="M9 19c-5 1.5-5-2.5-7-3m14 6v-3.87a3.37 3.37 0 0 0-.94-2.61c3.14-.35 6.44-1.54 6.44-7A5.44 5.44 0 0 0 20 4.77 5.07 5.07 0 0 0 19.91 1S18.73.65 16 2.48a13.38 13.38 0 0 0-7 0C6.27.65 5.09 1 5.09 1A5.07 5.07 0 0 0 5 4.77a5.44 5.44 0 0 0-1.5 3.78c0 5.42 3.3 6.61 6.44 7A3.37 3.37 0 0 0 9 18.13V22"></path>
+                    </svg>
+                    <code id="viewerFolderPath" class="viewer-path-code"></code>
+                    <button
+                      type="button"
+                      class="viewer-path-copy-btn"
+                      id="viewerCopyPathBtn"
+                      aria-label="Copy GitHub path"
+                      title="Copy GitHub path"
+                    >
+                      <svg class="icon-copy" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
+                        <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
+                      </svg>
+                      <svg class="icon-check" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <polyline points="20 6 9 17 4 12"></polyline>
+                      </svg>
+                    </button>
+                  </div>
+                </div>
+
+                <!-- Compact Metadata Line -->
+                <div id="viewerLeftMeta" class="viewer-left-meta tabular-nums"></div>
+              </div>
+            </aside>
+
+            <!-- RIGHT COLUMN (~60%, expands to 100% in Live Preview mode) -->
+            <div id="viewerRightCol" class="viewer-right-col">
+              <!-- Segmented Tab Switcher Bar -->
+              <div class="viewer-tabs-bar">
+                <div class="tabs-list" role="tablist" aria-label="Code files">
+                  <button type="button" class="tab-btn is-active" role="tab" aria-selected="true" data-viewer-tab="html">
+                    HTML
+                  </button>
+                  <button type="button" class="tab-btn" role="tab" aria-selected="false" data-viewer-tab="css">
+                    CSS
+                  </button>
+                  <button type="button" class="tab-btn" role="tab" aria-selected="false" data-viewer-tab="js">
+                    JS
+                  </button>
+                  <button type="button" class="tab-btn" role="tab" aria-selected="false" data-viewer-tab="other">
+                    Others
+                  </button>
+                  <button type="button" class="tab-btn" role="tab" aria-selected="false" data-viewer-tab="preview">
+                    Live Preview
+                  </button>
+                </div>
+
+                <div class="viewer-tab-tools">
+                  <span id="viewerTabsPreviewInfo" class="code-metric tabular-nums" hidden></span>
+                </div>
+              </div>
+
+              <!-- Code File Info Sub-Header (visible on HTML / CSS / JS / Others tabs) -->
+              <div id="viewerFileSubheader" class="viewer-file-subheader">
+                <div class="viewer-file-meta">
+                  <svg class="viewer-file-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
+                    <polyline points="14 2 14 8 20 8"></polyline>
                   </svg>
-                  <span>Reload Preview</span>
-                </button>
-
-                <a
-                  id="previewOpenTabBtn"
-                  class="btn btn-secondary btn-sm"
-                  href="#"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                >
+                  <span id="viewerFileName" class="viewer-file-name">index.html</span>
+                  <span class="viewer-file-sep" aria-hidden="true">·</span>
+                  <span id="viewerCodeInfo" class="code-metric tabular-nums"></span>
+                </div>
+                <button type="button" class="btn btn-primary btn-sm" id="copyCodeBtn">
                   <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                    <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path>
-                    <polyline points="15 3 21 3 21 9"></polyline>
-                    <line x1="10" y1="14" x2="21" y2="3"></line>
+                    <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
+                    <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
                   </svg>
-                  <span>Open in New Tab</span>
-                </a>
+                  <span id="copyCodeBtnLabel">Copy Code</span>
+                </button>
               </div>
-            </div>
 
-            <!-- Runtime JS Error Bar (populated via postMessage from preview iframe) -->
-            <div id="previewErrorBar" class="preview-error-bar" role="alert" hidden>
-              <div class="preview-error-text-wrap">
-                <strong>Runtime error:</strong>
-                <span id="previewErrorText"></span>
+              <!-- On-demand Loading Overlay inside Viewer -->
+              <div id="viewerLoadingState" class="viewer-loading-state" hidden>
+                <span class="inline-spinner" aria-hidden="true"></span>
+                <span>Fetching code files from GitHub...</span>
               </div>
-              <button
-                type="button"
-                class="preview-error-dismiss"
-                id="dismissPreviewErrorBtn"
-                aria-label="Dismiss preview error"
-              >
-                Dismiss
-              </button>
-            </div>
 
-            <!-- Brief Loading State Inside Preview Area -->
-            <div id="viewerPreviewLoading" class="viewer-loading-state" hidden>
-              <span class="inline-spinner" aria-hidden="true"></span>
-              <span>Loading files for Live Preview...</span>
-            </div>
+              <!-- Code Output Surface -->
+              <div id="viewerCodeSurface" class="code-viewer-surface">
+                <div id="viewerCodeEmpty" class="code-empty-message" hidden>
+                  No code saved in this file.
+                </div>
+                <div id="viewerCodeFrame" class="code-frame">
+                  <div id="viewerLineNumbers" class="line-numbers tabular-nums" aria-hidden="true"></div>
+                  <pre class="code-pre"><code id="viewerCodeContent"></code></pre>
+                </div>
+              </div>
 
-            <!-- Empty Preview Notice -->
-            <div id="viewerPreviewEmpty" class="code-empty-message" hidden>
-              No HTML, CSS, or JavaScript files available to preview.
-            </div>
+              <!-- Full-Width Mouse-Resizable Live Preview Surface -->
+              <div id="viewerPreviewSurface" class="preview-surface" hidden>
+                <div class="preview-toolbar">
+                  <div class="preview-toolbar-left">
+                    <div class="preview-viewport-group" role="group" aria-label="Preview viewport width">
+                      <button
+                        type="button"
+                        class="preview-vp-btn is-active"
+                        data-preview-viewport="desktop"
+                        aria-pressed="true"
+                      >
+                        Desktop (100%)
+                      </button>
+                      <button
+                        type="button"
+                        class="preview-vp-btn"
+                        data-preview-viewport="tablet"
+                        aria-pressed="false"
+                      >
+                        Tablet (768px)
+                      </button>
+                      <button
+                        type="button"
+                        class="preview-vp-btn"
+                        data-preview-viewport="mobile"
+                        aria-pressed="false"
+                      >
+                        Mobile (390px)
+                      </button>
+                    </div>
+                    <span id="previewWidthReadout" class="preview-width-pill tabular-nums" aria-live="polite">
+                      100%
+                    </span>
+                  </div>
 
-            <!-- Responsive Preview Stage -->
-            <div id="previewStage" class="preview-stage">
-              <div id="previewFrameShell" class="preview-frame-shell is-desktop">
-                <iframe
-                  id="viewerPreviewIframe"
-                  class="preview-iframe"
-                  title="Live HTML, CSS, and JS preview"
-                  sandbox="allow-scripts allow-forms allow-modals allow-popups allow-same-origin"
-                ></iframe>
+                  <div class="preview-toolbar-actions">
+                    <button type="button" class="btn btn-secondary btn-sm" id="previewReloadBtn">
+                      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <polyline points="23 4 23 10 17 10"></polyline>
+                        <polyline points="1 20 1 14 7 14"></polyline>
+                        <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path>
+                      </svg>
+                      <span>Reload Preview</span>
+                    </button>
+
+                    <a
+                      id="previewOpenTabBtn"
+                      class="btn btn-secondary btn-sm"
+                      href="#"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                    >
+                      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path>
+                        <polyline points="15 3 21 3 21 9"></polyline>
+                        <line x1="10" y1="14" x2="21" y2="3"></line>
+                      </svg>
+                      <span>Open in New Tab</span>
+                    </a>
+                  </div>
+                </div>
+
+                <!-- Runtime JS Error Bar (populated via postMessage from preview iframe) -->
+                <div id="previewErrorBar" class="preview-error-bar" role="alert" hidden>
+                  <div class="preview-error-text-wrap">
+                    <strong>Runtime error:</strong>
+                    <span id="previewErrorText"></span>
+                  </div>
+                  <button
+                    type="button"
+                    class="preview-error-dismiss"
+                    id="dismissPreviewErrorBtn"
+                    aria-label="Dismiss preview error"
+                  >
+                    Dismiss
+                  </button>
+                </div>
+
+                <!-- Brief Loading State Inside Preview Area -->
+                <div id="viewerPreviewLoading" class="viewer-loading-state" hidden>
+                  <span class="inline-spinner" aria-hidden="true"></span>
+                  <span>Loading files for Live Preview...</span>
+                </div>
+
+                <!-- Empty Preview Notice -->
+                <div id="viewerPreviewEmpty" class="code-empty-message" hidden>
+                  No HTML, CSS, or JavaScript files available to preview.
+                </div>
+
+                <!-- Chrome DevTools Style Centered Mouse-Resizable Preview Stage -->
+                <div id="previewStage" class="preview-stage">
+                  <div id="previewResizableWrap" class="preview-resizable-wrap">
+                    <div
+                      id="previewResizeLeft"
+                      class="preview-resize-handle is-left"
+                      data-resize-side="left"
+                      role="separator"
+                      aria-orientation="vertical"
+                      aria-label="Drag to resize preview width from left edge"
+                      title="Drag to resize preview width"
+                    >
+                      <span class="preview-resize-grip" aria-hidden="true"></span>
+                    </div>
+
+                    <div id="previewFrameShell" class="preview-frame-shell is-desktop">
+                      <span id="previewDragBadge" class="preview-drag-badge tabular-nums" aria-hidden="true"></span>
+                      <iframe
+                        id="viewerPreviewIframe"
+                        class="preview-iframe"
+                        title="Live HTML, CSS, and JS preview"
+                        sandbox="allow-scripts allow-forms allow-modals allow-popups allow-same-origin"
+                      ></iframe>
+                    </div>
+
+                    <div
+                      id="previewResizeRight"
+                      class="preview-resize-handle is-right"
+                      data-resize-side="right"
+                      role="separator"
+                      aria-orientation="vertical"
+                      aria-label="Drag to resize preview width from right edge"
+                      title="Drag to resize preview width"
+                    >
+                      <span class="preview-resize-grip" aria-hidden="true"></span>
+                    </div>
+                  </div>
+                </div>
               </div>
             </div>
           </div>
@@ -946,6 +1161,41 @@
             <span class="btn-spinner" aria-hidden="true" hidden></span>
             <span class="btn-label">Delete from GitHub</span>
           </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- =================================================================== -->
+    <!-- MODAL 5: Full-Size Image Lightbox                                   -->
+    <!-- =================================================================== -->
+    <div
+      id="imageLightboxModal"
+      class="lightbox-overlay"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="lightboxTitle"
+      hidden
+    >
+      <div class="lightbox-dialog">
+        <div class="lightbox-header">
+          <div class="lightbox-title-group">
+            <h3 id="lightboxTitle" class="lightbox-title">Preview Image</h3>
+            <span id="lightboxMeta" class="lightbox-meta tabular-nums"></span>
+          </div>
+          <button
+            type="button"
+            class="icon-btn"
+            id="closeLightboxBtn"
+            aria-label="Close full-size preview"
+          >
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <line x1="18" y1="6" x2="6" y2="18"></line>
+              <line x1="6" y1="6" x2="18" y2="18"></line>
+            </svg>
+          </button>
+        </div>
+        <div class="lightbox-scroll">
+          <img id="lightboxImage" class="lightbox-image" src="" alt="" referrerpolicy="no-referrer" />
         </div>
       </div>
     </div>

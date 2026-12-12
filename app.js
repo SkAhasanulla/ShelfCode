@@ -13,6 +13,17 @@ const MANIFEST_SCHEMA_VERSION = 2;
 const GITHUB_API_BASE = 'https://api.github.com';
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024; // 10 MB
 
+const IMAGE_DB_NAME = 'shelfcode_image_cache';
+const IMAGE_DB_VERSION = 1;
+const IMAGE_STORE_NAME = 'images';
+const WEBP_MAX_WIDTH = 1280;
+const WEBP_MAX_HEIGHT = 4000;
+const WEBP_QUALITY = 0.82;
+const TALL_ASPECT_THRESHOLD = 0.9;
+const PREVIEW_MIN_WIDTH = 320;
+const DEFAULT_UPLOAD_DROPZONE_TEXT =
+  'Click, drop, or press Ctrl+V to attach a preview image (auto-compressed to preview.webp)';
+
 const DEFAULT_CATEGORY = 'Uncategorized';
 const ADD_NEW_CATEGORY_VALUE = '__add_new__';
 
@@ -156,10 +167,15 @@ const state = {
   viewingItemId: null,
   activeViewerTab: 'html',
   viewerTabLockedByUser: false,
+  viewerFullscreen: false,
   viewerHasPreviewImage: false,
+  viewerImageUrl: '',
+  viewerImageDimensions: '',
   viewerLoadedCode: null,
   isLoadingViewerCode: false,
-  previewViewport: 'desktop',
+  previewViewport: 'desktop', // 'desktop' | 'tablet' | 'mobile' | 'custom'
+  previewCustomWidth: null,
+  isResizingPreview: false,
   previewBlobUrl: null,
   currentPreviewId: null,
   previewRenderSeq: 0,
@@ -171,6 +187,8 @@ const state = {
   formType: 'section',
   lastValidCategory: DEFAULT_CATEGORY,
   selectedImageFile: null,
+  selectedImageAsset: null, // { blob, objectUrl, mime, filename, width, height, originalSize, compressedSize, wasCompressed }
+  isCompressingImage: false,
   existingImagePath: '',
   existingImageUrl: '',
   existingImageFilename: '',
@@ -180,8 +198,8 @@ const state = {
   // Session Caches
   codeCache: new Map(), // `${id}@${updatedAt}` -> { html, css, js, other }
   codeInFlight: new Map(), // `${id}@${updatedAt}` -> Promise<{ html, css, js, other }>
-  imageCache: new Map(), // repoPath -> { objectUrl, base64, mime }
-  imageInFlight: new Map(), // repoPath -> Promise
+  imageCache: new Map(), // `${owner}/${repo}/${branch}::${repoPath}::${version}` -> { objectUrl, blob, mime, repoPath, prefix }
+  imageInFlight: new Map(), // cacheKey -> Promise
 };
 
 /* ============================================================================
@@ -282,6 +300,7 @@ const dom = {
   imagePreviewBox: document.getElementById('imagePreviewBox'),
   imagePreviewImg: document.getElementById('imagePreviewImg'),
   imagePreviewName: document.getElementById('imagePreviewName'),
+  imagePreviewSub: document.getElementById('imagePreviewSub'),
   removeImageBtn: document.getElementById('removeImageBtn'),
   editCodeLoadingNotice: document.getElementById('editCodeLoadingNotice'),
   sectionHtml: document.getElementById('sectionHtml'),
@@ -293,15 +312,37 @@ const dom = {
 
   // Viewer Modal
   viewerModal: document.getElementById('viewerModal'),
+  viewerDialog: document.getElementById('viewerDialog'),
   viewerTitle: document.getElementById('viewerTitle'),
   viewerTypeBadge: document.getElementById('viewerTypeBadge'),
   viewerCategoryBadge: document.getElementById('viewerCategoryBadge'),
   viewerMeta: document.getElementById('viewerMeta'),
-  viewerFolderPath: document.getElementById('viewerFolderPath'),
+  viewerHeaderPathRow: document.getElementById('viewerHeaderPathRow'),
+  viewerHeaderFolderPath: document.getElementById('viewerHeaderFolderPath'),
+  viewerHeaderCopyPathBtn: document.getElementById('viewerHeaderCopyPathBtn'),
   viewerEditBtn: document.getElementById('viewerEditBtn'),
   viewerDeleteBtn: document.getElementById('viewerDeleteBtn'),
-  viewerImageWrap: document.getElementById('viewerImageWrap'),
+  viewerFullscreenBtn: document.getElementById('viewerFullscreenBtn'),
+  viewerWorkspace: document.getElementById('viewerWorkspace'),
+  viewerLeftCol: document.getElementById('viewerLeftCol'),
+  viewerRightCol: document.getElementById('viewerRightCol'),
+  viewerSnapshotStatus: document.getElementById('viewerSnapshotStatus'),
+  viewerSnapshotMedia: document.getElementById('viewerSnapshotMedia'),
+  viewerSnapshotViewport: document.getElementById('viewerSnapshotViewport'),
+  viewerSnapshotEmpty: document.getElementById('viewerSnapshotEmpty'),
+  viewerEmptyFilesList: document.getElementById('viewerEmptyFilesList'),
+  viewerImageTrigger: document.getElementById('viewerImageTrigger'),
+  viewerImageZoomBtn: document.getElementById('viewerImageZoomBtn'),
+  viewerOpenLiveBtn: document.getElementById('viewerOpenLiveBtn'),
+  viewerLaunchLiveBtn: document.getElementById('viewerLaunchLiveBtn'),
+  viewerAddSnapshotBtn: document.getElementById('viewerAddSnapshotBtn'),
   viewerImage: document.getElementById('viewerImage'),
+  viewerFolderPath: document.getElementById('viewerFolderPath'),
+  viewerCopyPathBtn: document.getElementById('viewerCopyPathBtn'),
+  viewerLeftMeta: document.getElementById('viewerLeftMeta'),
+  viewerTabsPreviewInfo: document.getElementById('viewerTabsPreviewInfo'),
+  viewerFileSubheader: document.getElementById('viewerFileSubheader'),
+  viewerFileName: document.getElementById('viewerFileName'),
   viewerCodeInfo: document.getElementById('viewerCodeInfo'),
   copyCodeBtn: document.getElementById('copyCodeBtn'),
   copyCodeBtnLabel: document.getElementById('copyCodeBtnLabel'),
@@ -312,6 +353,7 @@ const dom = {
   viewerLineNumbers: document.getElementById('viewerLineNumbers'),
   viewerCodeContent: document.getElementById('viewerCodeContent'),
   viewerPreviewSurface: document.getElementById('viewerPreviewSurface'),
+  previewWidthReadout: document.getElementById('previewWidthReadout'),
   previewReloadBtn: document.getElementById('previewReloadBtn'),
   previewOpenTabBtn: document.getElementById('previewOpenTabBtn'),
   previewErrorBar: document.getElementById('previewErrorBar'),
@@ -320,7 +362,11 @@ const dom = {
   viewerPreviewLoading: document.getElementById('viewerPreviewLoading'),
   viewerPreviewEmpty: document.getElementById('viewerPreviewEmpty'),
   previewStage: document.getElementById('previewStage'),
+  previewResizableWrap: document.getElementById('previewResizableWrap'),
+  previewResizeLeft: document.getElementById('previewResizeLeft'),
+  previewResizeRight: document.getElementById('previewResizeRight'),
   previewFrameShell: document.getElementById('previewFrameShell'),
+  previewDragBadge: document.getElementById('previewDragBadge'),
   viewerPreviewIframe: document.getElementById('viewerPreviewIframe'),
 
   // Delete Confirmation Modal
@@ -328,6 +374,13 @@ const dom = {
   deleteSectionName: document.getElementById('deleteSectionName'),
   deleteFolderPath: document.getElementById('deleteFolderPath'),
   confirmDeleteBtn: document.getElementById('confirmDeleteBtn'),
+
+  // Full-Size Image Lightbox Modal
+  imageLightboxModal: document.getElementById('imageLightboxModal'),
+  lightboxTitle: document.getElementById('lightboxTitle'),
+  lightboxMeta: document.getElementById('lightboxMeta'),
+  lightboxImage: document.getElementById('lightboxImage'),
+  closeLightboxBtn: document.getElementById('closeLightboxBtn'),
 
   // Toast container
   toastContainer: document.getElementById('toastContainer'),
@@ -477,7 +530,7 @@ function clearRepoBrowserCache(cfg = state.config) {
   }
 }
 
-function clearSessionCaches() {
+function clearSessionCaches({ includeIndexedDB = false, cfg = state.config } = {}) {
   state.codeCache.clear();
   state.imageCache.forEach((entry) => {
     if (entry?.objectUrl) {
@@ -486,6 +539,9 @@ function clearSessionCaches() {
   });
   state.imageCache.clear();
   state.imageInFlight.clear();
+  if (includeIndexedDB && hasRepoConfig(cfg)) {
+    idbClearImagesForRepo(cfg);
+  }
 }
 
 function resetInMemoryLibraryState() {
@@ -502,7 +558,9 @@ function resetInMemoryLibraryState() {
 }
 
 function clearConfigStorage() {
-  clearRepoBrowserCache(state.config);
+  const prevConfig = { ...state.config };
+  clearRepoBrowserCache(prevConfig);
+  clearSessionCaches({ includeIndexedDB: true, cfg: prevConfig });
   localStorage.removeItem(STORAGE_KEY);
   state.config = { owner: '', repo: '', branch: 'main', token: '' };
   state.activeView = 'all';
@@ -574,6 +632,157 @@ function readFileAsBase64(file) {
     reader.onerror = () => reject(new Error('Failed to read selected image file.'));
     reader.readAsDataURL(file);
   });
+}
+
+async function blobToBase64(blob) {
+  const { base64 } = await readFileAsBase64(blob);
+  return base64;
+}
+
+function formatFileSize(bytes) {
+  const size = Number(bytes) || 0;
+  if (size < 1024) return `${size} B`;
+  if (size < 1024 * 1024) return `${Math.max(1, Math.round(size / 1024))} KB`;
+  return `${(size / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+function loadImageElementFromBlob(blob) {
+  return new Promise((resolve, reject) => {
+    const tempUrl = URL.createObjectURL(blob);
+    const img = new Image();
+    img.onload = () => {
+      URL.revokeObjectURL(tempUrl);
+      resolve(img);
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(tempUrl);
+      reject(new Error('Could not decode image for compression.'));
+    };
+    img.src = tempUrl;
+  });
+}
+
+function canvasToBlob(canvas, type, quality) {
+  return new Promise((resolve) => {
+    if (typeof canvas.toBlob !== 'function') {
+      resolve(null);
+      return;
+    }
+    try {
+      canvas.toBlob((blob) => resolve(blob || null), type, quality);
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+/**
+ * Compresses raster images client-side using an offscreen <canvas> into WebP
+ * (quality 0.82, max width 1280px, aspect ratio preserved, extreme heights capped at 4000px).
+ * SVGs and browsers without WebP canvas encoding gracefully keep the original format.
+ */
+async function compressImageToWebP(file) {
+  const originalMime = file.type || getMimeFromPath(file.name || '');
+  const originalExt = getFileExtensionFromFile(file);
+
+  if (originalMime === 'image/svg+xml' || originalExt === 'svg') {
+    return {
+      blob: file,
+      mime: 'image/svg+xml',
+      filename: 'preview.svg',
+      width: 0,
+      height: 0,
+      originalSize: file.size,
+      compressedSize: file.size,
+      wasCompressed: false,
+    };
+  }
+
+  try {
+    const img = await loadImageElementFromBlob(file);
+    const naturalWidth = img.naturalWidth || img.width || 0;
+    const naturalHeight = img.naturalHeight || img.height || 0;
+
+    if (!naturalWidth || !naturalHeight) {
+      return {
+        blob: file,
+        mime: originalMime,
+        filename: `preview.${originalExt}`,
+        width: 0,
+        height: 0,
+        originalSize: file.size,
+        compressedSize: file.size,
+        wasCompressed: false,
+      };
+    }
+
+    let targetWidth = naturalWidth;
+    let targetHeight = naturalHeight;
+
+    if (targetWidth > WEBP_MAX_WIDTH) {
+      const scale = WEBP_MAX_WIDTH / targetWidth;
+      targetWidth *= scale;
+      targetHeight *= scale;
+    }
+
+    if (targetHeight > WEBP_MAX_HEIGHT) {
+      const scale = WEBP_MAX_HEIGHT / targetHeight;
+      targetWidth *= scale;
+      targetHeight *= scale;
+    }
+
+    targetWidth = Math.max(1, Math.round(targetWidth));
+    targetHeight = Math.max(1, Math.round(targetHeight));
+
+    const canvas = document.createElement('canvas');
+    canvas.width = targetWidth;
+    canvas.height = targetHeight;
+
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      throw new Error('Canvas 2D context unavailable');
+    }
+
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(img, 0, 0, targetWidth, targetHeight);
+
+    const webpBlob = await canvasToBlob(canvas, 'image/webp', WEBP_QUALITY);
+    if (webpBlob && webpBlob.type === 'image/webp' && webpBlob.size > 0) {
+      return {
+        blob: webpBlob,
+        mime: 'image/webp',
+        filename: 'preview.webp',
+        width: targetWidth,
+        height: targetHeight,
+        originalSize: file.size,
+        compressedSize: webpBlob.size,
+        wasCompressed: true,
+      };
+    }
+
+    return {
+      blob: file,
+      mime: originalMime,
+      filename: `preview.${originalExt}`,
+      width: naturalWidth,
+      height: naturalHeight,
+      originalSize: file.size,
+      compressedSize: file.size,
+      wasCompressed: false,
+    };
+  } catch {
+    return {
+      blob: file,
+      mime: originalMime,
+      filename: `preview.${originalExt}`,
+      width: 0,
+      height: 0,
+      originalSize: file.size,
+      compressedSize: file.size,
+      wasCompressed: false,
+    };
+  }
 }
 
 function generateId() {
@@ -1446,45 +1655,192 @@ async function loadItemCodeOnDemand(item, { force = false } = {}) {
   }
 }
 
-async function fetchImageEntryFromGitHub(repoPath, cfg = state.config) {
-  if (!repoPath || !hasRepoConfig(cfg)) return null;
+/* ============================================================================
+   Persistent IndexedDB Image Cache + Private-Repo Authenticated Image Loader
+   ============================================================================ */
 
-  if (state.imageCache.has(repoPath)) {
-    return state.imageCache.get(repoPath);
-  }
+let imageDbPromise = null;
 
-  if (state.imageInFlight.has(repoPath)) {
-    return state.imageInFlight.get(repoPath);
-  }
-
-  const promise = (async () => {
-    try {
-      const file = await fetchGitHubFileRaw(repoPath, cfg);
-      if (!file || !file.base64) return null;
-      const mime = getMimeFromPath(repoPath);
-      const blob = base64ToBlob(file.base64, mime);
-      const objectUrl = URL.createObjectURL(blob);
-      const entry = { objectUrl, base64: file.base64, mime };
-      state.imageCache.set(repoPath, entry);
-      return entry;
-    } catch {
-      return null;
-    } finally {
-      state.imageInFlight.delete(repoPath);
-    }
-  })();
-
-  state.imageInFlight.set(repoPath, promise);
-  return promise;
+function getRepoImagePrefix(cfg = state.config) {
+  return `${String(cfg.owner || '').toLowerCase()}/${String(cfg.repo || '').toLowerCase()}/${
+    cfg.branch || 'main'
+  }`;
 }
 
-function invalidateImageCachePath(repoPath) {
-  if (!repoPath) return;
-  const existing = state.imageCache.get(repoPath);
+function getItemImageVersionStamp(item) {
+  return item?.updatedAt || item?.createdAt || 'v1';
+}
+
+function buildImageCacheKey(repoPath, versionStamp = 'v1', cfg = state.config) {
+  return `${getRepoImagePrefix(cfg)}::${repoPath}::${versionStamp || 'v1'}`;
+}
+
+function openImageCacheDB() {
+  if (typeof indexedDB === 'undefined') {
+    return Promise.resolve(null);
+  }
+  if (imageDbPromise) {
+    return imageDbPromise;
+  }
+
+  imageDbPromise = new Promise((resolve) => {
+    try {
+      const request = indexedDB.open(IMAGE_DB_NAME, IMAGE_DB_VERSION);
+
+      request.onupgradeneeded = (event) => {
+        const db = event.target.result;
+        if (!db.objectStoreNames.contains(IMAGE_STORE_NAME)) {
+          const store = db.createObjectStore(IMAGE_STORE_NAME, { keyPath: 'key' });
+          store.createIndex('byRepoPrefix', 'repoPrefix', { unique: false });
+          store.createIndex('byRepoPath', 'repoPathKey', { unique: false });
+        }
+      };
+
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => {
+        imageDbPromise = null;
+        resolve(null);
+      };
+      request.onblocked = () => resolve(null);
+    } catch {
+      imageDbPromise = null;
+      resolve(null);
+    }
+  });
+
+  return imageDbPromise;
+}
+
+async function idbGetImage(cacheKey) {
+  const db = await openImageCacheDB();
+  if (!db) return null;
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(IMAGE_STORE_NAME, 'readonly');
+      const store = tx.objectStore(IMAGE_STORE_NAME);
+      const req = store.get(cacheKey);
+      req.onsuccess = () => resolve(req.result || null);
+      req.onerror = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+async function idbPutImage(cacheKey, repoPath, blob, mime, cfg = state.config) {
+  const db = await openImageCacheDB();
+  if (!db || !blob) return;
+  const repoPrefix = getRepoImagePrefix(cfg);
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(IMAGE_STORE_NAME, 'readwrite');
+      const store = tx.objectStore(IMAGE_STORE_NAME);
+      store.put({
+        key: cacheKey,
+        repoPrefix,
+        repoPathKey: `${repoPrefix}::${repoPath}`,
+        repoPath,
+        blob,
+        mime: mime || blob.type || getMimeFromPath(repoPath),
+        cachedAt: Date.now(),
+      });
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+      tx.onabort = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
+}
+
+async function idbDeleteImagesByRepoPath(repoPath, cfg = state.config) {
+  const db = await openImageCacheDB();
+  if (!db || !repoPath) return;
+  const repoPathKey = `${getRepoImagePrefix(cfg)}::${repoPath}`;
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(IMAGE_STORE_NAME, 'readwrite');
+      const store = tx.objectStore(IMAGE_STORE_NAME);
+      const index = store.index('byRepoPath');
+      const req = index.openCursor(IDBKeyRange.only(repoPathKey));
+      req.onsuccess = (event) => {
+        const cursor = event.target.result;
+        if (cursor) {
+          cursor.delete();
+          cursor.continue();
+        }
+      };
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+      tx.onabort = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
+}
+
+async function idbClearImagesForRepo(cfg = state.config) {
+  const db = await openImageCacheDB();
+  if (!db || !hasRepoConfig(cfg)) return;
+  const repoPrefix = getRepoImagePrefix(cfg);
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(IMAGE_STORE_NAME, 'readwrite');
+      const store = tx.objectStore(IMAGE_STORE_NAME);
+      const index = store.index('byRepoPrefix');
+      const req = index.openCursor(IDBKeyRange.only(repoPrefix));
+      req.onsuccess = (event) => {
+        const cursor = event.target.result;
+        if (cursor) {
+          cursor.delete();
+          cursor.continue();
+        }
+      };
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+      tx.onabort = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
+}
+
+function storeImageInCaches(repoPath, versionStamp, blob, mime, cfg = state.config) {
+  const cacheKey = buildImageCacheKey(repoPath, versionStamp, cfg);
+  const existing = state.imageCache.get(cacheKey);
   if (existing?.objectUrl) {
     URL.revokeObjectURL(existing.objectUrl);
   }
-  state.imageCache.delete(repoPath);
+  const objectUrl = URL.createObjectURL(blob);
+  const entry = {
+    objectUrl,
+    blob,
+    mime: mime || blob.type || getMimeFromPath(repoPath),
+    repoPath,
+    prefix: getRepoImagePrefix(cfg),
+  };
+  state.imageCache.set(cacheKey, entry);
+  idbPutImage(cacheKey, repoPath, blob, entry.mime, cfg);
+  return entry;
+}
+
+function invalidateImageCachePath(repoPath, cfg = state.config) {
+  if (!repoPath) return;
+  const pathPrefix = `${getRepoImagePrefix(cfg)}::${repoPath}::`;
+  for (const [key, entry] of state.imageCache.entries()) {
+    if (key.startsWith(pathPrefix)) {
+      if (entry?.objectUrl) {
+        URL.revokeObjectURL(entry.objectUrl);
+      }
+      state.imageCache.delete(key);
+    }
+  }
+  for (const key of state.imageInFlight.keys()) {
+    if (key.startsWith(pathPrefix)) {
+      state.imageInFlight.delete(key);
+    }
+  }
+  idbDeleteImagesByRepoPath(repoPath, cfg);
 }
 
 function getPublicRawUrl(repoPath, cfg = state.config) {
@@ -1494,18 +1850,98 @@ function getPublicRawUrl(repoPath, cfg = state.config) {
   return `https://raw.githubusercontent.com/${owner}/${repo}/${branch}/${encodeRepoPath(repoPath)}`;
 }
 
+async function fetchImageEntryFromGitHub(repoPath, versionStamp = 'v1', cfg = state.config) {
+  if (!repoPath || !hasRepoConfig(cfg)) return null;
+
+  const cacheKey = buildImageCacheKey(repoPath, versionStamp, cfg);
+
+  if (state.imageCache.has(cacheKey)) {
+    return state.imageCache.get(cacheKey);
+  }
+
+  if (state.imageInFlight.has(cacheKey)) {
+    return state.imageInFlight.get(cacheKey);
+  }
+
+  const promise = (async () => {
+    try {
+      // Layer 2: Persistent IndexedDB cache (zero GitHub API calls on reload)
+      const cachedRecord = await idbGetImage(cacheKey);
+      if (cachedRecord?.blob) {
+        const mime = cachedRecord.mime || cachedRecord.blob.type || getMimeFromPath(repoPath);
+        const objectUrl = URL.createObjectURL(cachedRecord.blob);
+        const entry = {
+          objectUrl,
+          blob: cachedRecord.blob,
+          mime,
+          repoPath,
+          prefix: getRepoImagePrefix(cfg),
+        };
+        state.imageCache.set(cacheKey, entry);
+        return entry;
+      }
+
+      // Layer 3: Fetch from GitHub Contents API (authenticated with PAT for private repos)
+      const mime = getMimeFromPath(repoPath);
+      let blob = null;
+
+      try {
+        const file = await fetchGitHubFileRaw(repoPath, cfg);
+        if (file?.base64) {
+          blob = base64ToBlob(file.base64, mime);
+        }
+      } catch {
+        blob = null;
+      }
+
+      // For public repos without a PAT, allow raw.githubusercontent.com fallback if API failed.
+      // Never fall back to unauthenticated raw URLs when a PAT is configured (private repos).
+      if (!blob && !cfg.token) {
+        try {
+          const rawRes = await fetch(getPublicRawUrl(repoPath, cfg), { cache: 'no-cache' });
+          if (rawRes.ok) {
+            blob = await rawRes.blob();
+          }
+        } catch {
+          blob = null;
+        }
+      }
+
+      if (!blob) return null;
+      return storeImageInCaches(repoPath, versionStamp, blob, mime, cfg);
+    } catch {
+      return null;
+    } finally {
+      state.imageInFlight.delete(cacheKey);
+    }
+  })();
+
+  state.imageInFlight.set(cacheKey, promise);
+  return promise;
+}
+
+function getCachedItemImageUrlSync(item) {
+  const repoPath = getItemImageRepoPath(item);
+  if (repoPath) {
+    const cacheKey = buildImageCacheKey(repoPath, getItemImageVersionStamp(item), state.config);
+    return state.imageCache.get(cacheKey)?.objectUrl || '';
+  }
+  if (item.legacyImageUrl && isSafeImageUrl(item.legacyImageUrl)) {
+    return item.legacyImageUrl;
+  }
+  return '';
+}
+
 async function resolveItemImageObjectUrl(item) {
   const repoPath = getItemImageRepoPath(item);
 
-  if (repoPath && state.config.token) {
-    const entry = await fetchImageEntryFromGitHub(repoPath, state.config);
-    if (entry?.objectUrl) {
-      return entry.objectUrl;
-    }
-  }
-
   if (repoPath) {
-    return getPublicRawUrl(repoPath, state.config);
+    const entry = await fetchImageEntryFromGitHub(
+      repoPath,
+      getItemImageVersionStamp(item),
+      state.config
+    );
+    return entry?.objectUrl || '';
   }
 
   if (item.legacyImageUrl && isSafeImageUrl(item.legacyImageUrl)) {
@@ -1743,6 +2179,7 @@ async function loadLibrary({ force = false, silent = false } = {}) {
   hideErrorBanner();
 
   if (force) {
+    await idbClearImagesForRepo(state.config);
     clearSessionCaches();
     // Invalidate cached index timestamps for unloaded types so switching views later pulls fresh data
     const activeTypes = new Set(getRequiredTypesForView(state.activeView));
@@ -2236,6 +2673,89 @@ function createCardFallbackPreview(item) {
   return wrap;
 }
 
+const cardLazyLoaderMap = new WeakMap();
+
+const cardImageObserver =
+  typeof IntersectionObserver !== 'undefined'
+    ? new IntersectionObserver(
+        (entries, observer) => {
+          entries.forEach((entry) => {
+            if (!entry.isIntersecting) return;
+            const loadCallback = cardLazyLoaderMap.get(entry.target);
+            observer.unobserve(entry.target);
+            if (loadCallback) {
+              cardLazyLoaderMap.delete(entry.target);
+              loadCallback();
+            }
+          });
+        },
+        { root: null, rootMargin: '200px 0px', threshold: 0.01 }
+      )
+    : null;
+
+function createCardMediaBadges(item) {
+  const langs = getItemFileBadges(item);
+  if (langs.length === 0) return null;
+
+  const wrap = document.createElement('div');
+  wrap.className = 'card-media-badges';
+  wrap.setAttribute('aria-hidden', 'true');
+
+  langs.forEach((lang) => {
+    const pill = document.createElement('span');
+    pill.className = 'card-media-badge';
+    pill.textContent = lang;
+    wrap.appendChild(pill);
+  });
+
+  return wrap;
+}
+
+function mountCardThumbnailImage(previewBtn, item, resolvedUrl) {
+  if (!previewBtn.isConnected) return;
+
+  const img = document.createElement('img');
+  img.className = 'card-thumb-img';
+  img.alt = `${item.title} preview`;
+  img.decoding = 'async';
+  img.referrerPolicy = 'no-referrer';
+
+  img.addEventListener('load', () => {
+    if (!previewBtn.isConnected) return;
+    if (
+      img.naturalWidth > 0 &&
+      img.naturalHeight / img.naturalWidth > TALL_ASPECT_THRESHOLD
+    ) {
+      img.classList.add('is-tall');
+    }
+    img.classList.add('is-loaded');
+    const skeleton = previewBtn.querySelector('.card-media-skeleton');
+    if (skeleton) skeleton.remove();
+  });
+
+  img.addEventListener('error', () => {
+    if (!previewBtn.isConnected) return;
+    img.remove();
+    const skeleton = previewBtn.querySelector('.card-media-skeleton');
+    if (skeleton) skeleton.remove();
+    const badges = previewBtn.querySelector('.card-media-badges');
+    if (badges) badges.remove();
+    if (!previewBtn.querySelector('.card-fallback-preview, .card-code-excerpt')) {
+      previewBtn.appendChild(createCardFallbackPreview(item));
+    }
+  });
+
+  // Append directly to the live preview trigger (no detached loading="lazy" bug)
+  const badgesEl = previewBtn.querySelector('.card-media-badges');
+  if (badgesEl) {
+    previewBtn.insertBefore(img, badgesEl);
+  } else {
+    previewBtn.appendChild(img);
+  }
+
+  img.src = resolvedUrl;
+}
+
 function buildItemCard(item) {
   const isPage = item.type === 'page';
   const card = document.createElement('article');
@@ -2249,27 +2769,46 @@ function buildItemCard(item) {
 
   const hasImage = Boolean(getItemImageRepoPath(item) || item.legacyImageUrl);
   if (hasImage) {
-    previewBtn.appendChild(createCardFallbackPreview(item));
+    const mediaBadges = createCardMediaBadges(item);
+    const syncCachedUrl = getCachedItemImageUrlSync(item);
 
-    resolveItemImageObjectUrl(item).then((resolvedUrl) => {
-      if (!resolvedUrl || !previewBtn.isConnected) return;
-      const img = document.createElement('img');
-      img.className = `card-thumb-img${isPage ? ' card-thumb-img--page' : ''}`;
-      img.alt = `${item.title} preview`;
-      img.loading = 'lazy';
-      img.referrerPolicy = 'no-referrer';
-      img.src = resolvedUrl;
-
-      img.addEventListener('load', () => {
-        if (!previewBtn.isConnected) return;
-        previewBtn.textContent = '';
-        previewBtn.appendChild(img);
+    if (syncCachedUrl) {
+      if (mediaBadges) previewBtn.appendChild(mediaBadges);
+      // Defer mount until node is connected via fragment insertion so load fires reliably
+      queueMicrotask(() => {
+        if (previewBtn.isConnected) {
+          mountCardThumbnailImage(previewBtn, item, syncCachedUrl);
+        }
       });
+    } else {
+      const skeleton = document.createElement('div');
+      skeleton.className = 'card-media-skeleton';
+      skeleton.setAttribute('aria-hidden', 'true');
+      previewBtn.appendChild(skeleton);
+      if (mediaBadges) previewBtn.appendChild(mediaBadges);
 
-      img.addEventListener('error', () => {
-        // Retain fallback preview on decode/load failure
-      });
-    });
+      const startLazyLoad = () => {
+        resolveItemImageObjectUrl(item).then((resolvedUrl) => {
+          if (!previewBtn.isConnected) return;
+          if (!resolvedUrl) {
+            const sk = previewBtn.querySelector('.card-media-skeleton');
+            if (sk) sk.remove();
+            const bd = previewBtn.querySelector('.card-media-badges');
+            if (bd) bd.remove();
+            previewBtn.appendChild(createCardFallbackPreview(item));
+            return;
+          }
+          mountCardThumbnailImage(previewBtn, item, resolvedUrl);
+        });
+      };
+
+      if (cardImageObserver) {
+        cardLazyLoaderMap.set(previewBtn, startLazyLoad);
+        cardImageObserver.observe(previewBtn);
+      } else {
+        startLazyLoad();
+      }
+    }
   } else {
     previewBtn.appendChild(createCardFallbackPreview(item));
   }
@@ -2392,6 +2931,7 @@ function renderAll() {
   dom.migrationBanner.hidden = !hasRepoConfig() || !state.isLegacyManifest;
 
   if (!hasRepoConfig()) {
+    cardImageObserver?.disconnect();
     dom.setupState.hidden = false;
     dom.emptyLibraryState.hidden = true;
     dom.loadingGrid.hidden = true;
@@ -2403,6 +2943,7 @@ function renderAll() {
   dom.setupState.hidden = true;
 
   if (isActiveViewLoading()) {
+    cardImageObserver?.disconnect();
     dom.loadingGrid.hidden = false;
     dom.emptyLibraryState.hidden = true;
     dom.sectionsGrid.hidden = true;
@@ -2428,6 +2969,7 @@ function renderAll() {
   }
 
   if (filtered.length === 0) {
+    cardImageObserver?.disconnect();
     dom.sectionsGrid.hidden = true;
     dom.emptyLibraryState.hidden = false;
 
@@ -2462,6 +3004,7 @@ function renderAll() {
 
   dom.emptyLibraryState.hidden = true;
   dom.sectionsGrid.hidden = false;
+  cardImageObserver?.disconnect();
   dom.sectionsGrid.textContent = '';
 
   const fragment = document.createDocumentFragment();
@@ -2518,18 +3061,21 @@ function openModal(modalEl) {
 
 function closeModal(modalEl) {
   modalEl.hidden = true;
-  const anyOpen = Array.from(document.querySelectorAll('.modal-overlay')).some(
-    (overlay) => !overlay.hidden
-  );
+  const anyOpen = Array.from(
+    document.querySelectorAll('.modal-overlay, .lightbox-overlay')
+  ).some((overlay) => !overlay.hidden);
   if (!anyOpen) {
     document.body.classList.remove('modal-open');
   }
 }
 
 function closeAllModals() {
-  document.querySelectorAll('.modal-overlay').forEach((overlay) => {
+  document.querySelectorAll('.modal-overlay, .lightbox-overlay').forEach((overlay) => {
     overlay.hidden = true;
   });
+  if (dom.lightboxImage) {
+    dom.lightboxImage.src = '';
+  }
   document.body.classList.remove('modal-open');
 }
 
@@ -2769,8 +3315,17 @@ function handleCancelCustomCategory() {
   updateTargetFolderPreview();
 }
 
-function resetImagePickerState() {
+function clearSelectedImageAsset() {
+  if (state.selectedImageAsset?.objectUrl) {
+    URL.revokeObjectURL(state.selectedImageAsset.objectUrl);
+  }
+  state.selectedImageAsset = null;
   state.selectedImageFile = null;
+}
+
+function resetImagePickerState() {
+  clearSelectedImageAsset();
+  state.isCompressingImage = false;
   state.existingImagePath = '';
   state.existingImageUrl = '';
   state.existingImageFilename = '';
@@ -2779,17 +3334,30 @@ function resetImagePickerState() {
   dom.imagePreviewBox.hidden = true;
   dom.imagePreviewImg.src = '';
   dom.imagePreviewName.textContent = '';
-  dom.uploadDropzoneLabel.textContent =
-    'Choose or drop a preview image (saved as preview.<ext> in item folder)';
+  if (dom.imagePreviewSub) {
+    dom.imagePreviewSub.textContent = '';
+    dom.imagePreviewSub.hidden = true;
+  }
+  dom.imageDropzone.classList.remove('is-pasted');
+  dom.uploadDropzoneLabel.textContent = DEFAULT_UPLOAD_DROPZONE_TEXT;
 }
 
-function showImagePreview(src, label) {
+function showImagePreview(src, label, subtitle = '') {
   dom.imagePreviewImg.src = src;
   dom.imagePreviewName.textContent = label;
+  if (dom.imagePreviewSub) {
+    if (subtitle) {
+      dom.imagePreviewSub.textContent = subtitle;
+      dom.imagePreviewSub.hidden = false;
+    } else {
+      dom.imagePreviewSub.textContent = '';
+      dom.imagePreviewSub.hidden = true;
+    }
+  }
   dom.imagePreviewBox.hidden = false;
 }
 
-function handleSelectedImageFile(file) {
+async function handleSelectedImageFile(file, { source = 'picker' } = {}) {
   if (!file) return;
   if (!file.type.startsWith('image/')) {
     showToast('Invalid file', 'Please select a PNG, JPEG, WebP, GIF, or SVG image.', 'error');
@@ -2800,15 +3368,86 @@ function handleSelectedImageFile(file) {
     return;
   }
 
-  state.selectedImageFile = file;
-  state.removeExistingImage = false;
+  state.isCompressingImage = true;
+  dom.uploadDropzoneLabel.textContent = 'Compressing preview image to WebP...';
 
-  const reader = new FileReader();
-  reader.onload = () => {
-    showImagePreview(String(reader.result || ''), file.name);
-    dom.uploadDropzoneLabel.textContent = `Selected: ${file.name}`;
-  };
-  reader.readAsDataURL(file);
+  try {
+    const compressed = await compressImageToWebP(file);
+    clearSelectedImageAsset();
+
+    const objectUrl = URL.createObjectURL(compressed.blob);
+    state.selectedImageAsset = {
+      ...compressed,
+      objectUrl,
+    };
+    state.selectedImageFile = compressed.blob;
+    state.removeExistingImage = false;
+
+    const primaryLabel = `${compressed.filename} • ${formatFileSize(compressed.compressedSize)}`;
+    const dimPart =
+      compressed.width && compressed.height
+        ? `${compressed.width}×${compressed.height} px`
+        : '';
+
+    let savingsPart = '';
+    if (compressed.wasCompressed && compressed.originalSize > 0) {
+      const pct = Math.round(
+        ((compressed.originalSize - compressed.compressedSize) / compressed.originalSize) * 100
+      );
+      if (pct > 0) {
+        savingsPart = `Saved ${pct}% (was ${formatFileSize(compressed.originalSize)})`;
+      } else {
+        savingsPart = 'Converted to WebP';
+      }
+    }
+
+    const subtitle = [dimPart, savingsPart].filter(Boolean).join(' · ');
+    showImagePreview(objectUrl, primaryLabel, subtitle);
+    dom.uploadDropzoneLabel.textContent =
+      source === 'paste'
+        ? `Pasted & compressed: ${primaryLabel}`
+        : `Ready to upload: ${primaryLabel}`;
+
+    if (source === 'paste') {
+      dom.imageDropzone.classList.add('is-pasted');
+      window.setTimeout(() => {
+        dom.imageDropzone.classList.remove('is-pasted');
+      }, 1200);
+      showToast(
+        'Screenshot pasted',
+        `Attached as ${primaryLabel}.`,
+        'success',
+        2600
+      );
+    }
+  } catch (err) {
+    showToast('Image processing failed', err.message || 'Could not process image.', 'error');
+    dom.uploadDropzoneLabel.textContent = DEFAULT_UPLOAD_DROPZONE_TEXT;
+  } finally {
+    state.isCompressingImage = false;
+  }
+}
+
+function handleFormModalPaste(event) {
+  if (dom.sectionFormModal.hidden || state.isSaving) return;
+
+  const items = event.clipboardData?.items;
+  if (!items || items.length === 0) return;
+
+  let imageFile = null;
+  for (let i = 0; i < items.length; i += 1) {
+    const item = items[i];
+    if (item.kind === 'file' && item.type && item.type.startsWith('image/')) {
+      imageFile = item.getAsFile();
+      if (imageFile) break;
+    }
+  }
+
+  // Only intercept when clipboard carries an image; never interfere with normal code/text paste
+  if (!imageFile) return;
+
+  event.preventDefault();
+  handleSelectedImageFile(imageFile, { source: 'paste' });
 }
 
 function ensureWriteAccessOrPrompt() {
@@ -2958,7 +3597,9 @@ async function syncFolderFilesOnGitHub({
   codeValues,
   uploadedNewImageBase64,
   uploadedNewImageMime,
+  uploadedNewImageBlob,
   newImageFilename,
+  versionStamp,
 }) {
   const isMovingOrMigrating = !isEditing || !oldFolderPath || oldFolderPath !== newFolderPath;
   const savedFiles = {
@@ -2971,6 +3612,7 @@ async function syncFolderFilesOnGitHub({
 
   if (isMovingOrMigrating) {
     let copiedImageBase64 = null;
+    let copiedImageBlob = null;
     let copiedImageFilename = null;
     let copiedImageMime = '';
 
@@ -2978,15 +3620,26 @@ async function syncFolderFilesOnGitHub({
       const oldImgRepoPath = getItemImageRepoPath(oldItem);
       if (oldImgRepoPath) {
         setFormSubmitting(true, 'Copying Preview...');
-        const cached = state.imageCache.get(oldImgRepoPath);
-        if (cached?.base64) {
-          copiedImageBase64 = cached.base64;
-          copiedImageMime = cached.mime;
+        const oldCacheKey = buildImageCacheKey(
+          oldImgRepoPath,
+          getItemImageVersionStamp(oldItem),
+          state.config
+        );
+        const memCached = state.imageCache.get(oldCacheKey);
+        const idbCached = !memCached ? await idbGetImage(oldCacheKey) : null;
+        const cachedBlob = memCached?.blob || idbCached?.blob || null;
+
+        if (cachedBlob) {
+          copiedImageBlob = cachedBlob;
+          copiedImageMime =
+            memCached?.mime || idbCached?.mime || cachedBlob.type || getMimeFromPath(oldImgRepoPath);
+          copiedImageBase64 = await blobToBase64(cachedBlob);
         } else {
           const rawImg = await fetchGitHubFileRaw(oldImgRepoPath, state.config);
           if (rawImg?.base64) {
             copiedImageBase64 = rawImg.base64;
             copiedImageMime = getMimeFromPath(oldImgRepoPath);
+            copiedImageBlob = base64ToBlob(rawImg.base64, copiedImageMime);
           }
         }
         if (copiedImageBase64) {
@@ -3029,13 +3682,10 @@ async function syncFolderFilesOnGitHub({
       );
       savedFiles.image = newImageFilename;
 
-      invalidateImageCachePath(imgTargetPath);
-      const blob = base64ToBlob(uploadedNewImageBase64, uploadedNewImageMime);
-      state.imageCache.set(imgTargetPath, {
-        objectUrl: URL.createObjectURL(blob),
-        base64: uploadedNewImageBase64,
-        mime: uploadedNewImageMime,
-      });
+      invalidateImageCachePath(imgTargetPath, state.config);
+      const blob =
+        uploadedNewImageBlob || base64ToBlob(uploadedNewImageBase64, uploadedNewImageMime);
+      storeImageInCaches(imgTargetPath, versionStamp, blob, uploadedNewImageMime, state.config);
     } else if (copiedImageBase64 && copiedImageFilename) {
       setFormSubmitting(true, 'Uploading Preview...');
       const imgTargetPath = `${newFolderPath}/${copiedImageFilename}`;
@@ -3049,20 +3699,16 @@ async function syncFolderFilesOnGitHub({
       );
       savedFiles.image = copiedImageFilename;
 
-      invalidateImageCachePath(imgTargetPath);
-      const blob = base64ToBlob(copiedImageBase64, copiedImageMime);
-      state.imageCache.set(imgTargetPath, {
-        objectUrl: URL.createObjectURL(blob),
-        base64: copiedImageBase64,
-        mime: copiedImageMime,
-      });
+      invalidateImageCachePath(imgTargetPath, state.config);
+      const blob = copiedImageBlob || base64ToBlob(copiedImageBase64, copiedImageMime);
+      storeImageInCaches(imgTargetPath, versionStamp, blob, copiedImageMime, state.config);
     }
 
     if (isEditing && oldFolderPath && oldFolderPath !== newFolderPath) {
       setFormSubmitting(true, 'Cleaning Old Folder...');
       await deleteGitHubFolderContents(oldFolderPath, `Move ${title}`, state.config);
       if (oldItem?.files?.image) {
-        invalidateImageCachePath(`${oldFolderPath}/${oldItem.files.image}`);
+        invalidateImageCachePath(`${oldFolderPath}/${oldItem.files.image}`, state.config);
       }
     } else if (isEditing && !oldFolderPath && oldItem?.legacyImagePath) {
       if (savedFiles.image || state.removeExistingImage) {
@@ -3073,7 +3719,7 @@ async function syncFolderFilesOnGitHub({
           null,
           state.config
         );
-        invalidateImageCachePath(oldItem.legacyImagePath);
+        invalidateImageCachePath(oldItem.legacyImagePath, state.config);
       }
     }
   } else {
@@ -3130,16 +3776,13 @@ async function syncFolderFilesOnGitHub({
           shaByName.get(oldImgName),
           state.config
         );
-        invalidateImageCachePath(`${newFolderPath}/${oldImgName}`);
+        invalidateImageCachePath(`${newFolderPath}/${oldImgName}`, state.config);
       }
 
-      invalidateImageCachePath(imgTargetPath);
-      const blob = base64ToBlob(uploadedNewImageBase64, uploadedNewImageMime);
-      state.imageCache.set(imgTargetPath, {
-        objectUrl: URL.createObjectURL(blob),
-        base64: uploadedNewImageBase64,
-        mime: uploadedNewImageMime,
-      });
+      invalidateImageCachePath(imgTargetPath, state.config);
+      const blob =
+        uploadedNewImageBlob || base64ToBlob(uploadedNewImageBase64, uploadedNewImageMime);
+      storeImageInCaches(imgTargetPath, versionStamp, blob, uploadedNewImageMime, state.config);
     } else if (state.removeExistingImage) {
       if (oldImgName && shaByName.has(oldImgName)) {
         setFormSubmitting(true, 'Removing Preview...');
@@ -3149,11 +3792,28 @@ async function syncFolderFilesOnGitHub({
           shaByName.get(oldImgName),
           state.config
         );
-        invalidateImageCachePath(`${newFolderPath}/${oldImgName}`);
+        invalidateImageCachePath(`${newFolderPath}/${oldImgName}`, state.config);
       }
       savedFiles.image = null;
     } else {
       savedFiles.image = oldImgName;
+      // Carry forward the unchanged image Blob to the new updatedAt cache key so re-render is instant
+      if (oldImgName && oldItem) {
+        const unchangedPath = `${newFolderPath}/${oldImgName}`;
+        const prevKey = buildImageCacheKey(
+          unchangedPath,
+          getItemImageVersionStamp(oldItem),
+          state.config
+        );
+        const prevMem = state.imageCache.get(prevKey);
+        const prevIdb = !prevMem ? await idbGetImage(prevKey) : null;
+        const existingBlob = prevMem?.blob || prevIdb?.blob || null;
+        if (existingBlob) {
+          const mime =
+            prevMem?.mime || prevIdb?.mime || existingBlob.type || getMimeFromPath(unchangedPath);
+          storeImageInCaches(unchangedPath, versionStamp, existingBlob, mime, state.config);
+        }
+      }
     }
   }
 
@@ -3163,6 +3823,10 @@ async function syncFolderFilesOnGitHub({
 async function handleSectionFormSubmit(event) {
   event.preventDefault();
   if (state.isSaving || state.isLoadingEditCode) return;
+  if (state.isCompressingImage) {
+    showToast('Compressing image', 'Please wait a moment while WebP compression finishes.', 'info');
+    return;
+  }
   if (!ensureWriteAccessOrPrompt()) return;
 
   const title = dom.sectionTitle.value.trim();
@@ -3219,16 +3883,26 @@ async function handleSectionFormSubmit(event) {
       ],
     });
 
-    // Prepare new preview image binary if selected
+    // Prepare compressed WebP (or fallback) preview image binary if selected
     let uploadedNewImageBase64 = null;
     let uploadedNewImageMime = '';
+    let uploadedNewImageBlob = null;
     let newImageFilename = null;
 
-    if (state.selectedImageFile) {
+    if (state.selectedImageAsset?.blob) {
+      if (state.selectedImageAsset.blob.size > MAX_IMAGE_BYTES) {
+        throw new Error('Preview image exceeds the 10 MB limit.');
+      }
+      uploadedNewImageBlob = state.selectedImageAsset.blob;
+      uploadedNewImageBase64 = await blobToBase64(state.selectedImageAsset.blob);
+      uploadedNewImageMime = state.selectedImageAsset.mime || 'image/webp';
+      newImageFilename = state.selectedImageAsset.filename || 'preview.webp';
+    } else if (state.selectedImageFile) {
       if (state.selectedImageFile.size > MAX_IMAGE_BYTES) {
         throw new Error('Preview image exceeds the 10 MB limit.');
       }
       const readImg = await readFileAsBase64(state.selectedImageFile);
+      uploadedNewImageBlob = state.selectedImageFile;
       uploadedNewImageBase64 = readImg.base64;
       uploadedNewImageMime =
         state.selectedImageFile.type || getMimeFromPath(state.selectedImageFile.name);
@@ -3269,7 +3943,9 @@ async function handleSectionFormSubmit(event) {
         codeValues,
         uploadedNewImageBase64,
         uploadedNewImageMime,
+        uploadedNewImageBlob,
         newImageFilename,
+        versionStamp: nowIso,
       });
 
       const savedItem = normalizeItem({
@@ -3378,7 +4054,9 @@ async function handleSectionFormSubmit(event) {
       codeValues,
       uploadedNewImageBase64,
       uploadedNewImageMime,
+      uploadedNewImageBlob,
       newImageFilename,
+      versionStamp: nowIso,
     });
 
     const savedItem = normalizeItem({
@@ -3715,12 +4393,49 @@ function cleanupLivePreview() {
   }
 }
 
+function getPreviewMaxWidth() {
+  if (!dom.previewStage) return 1440;
+  // Stage horizontal padding (24px) + left/right resize handles (36px)
+  const available = Math.floor(dom.previewStage.clientWidth - 24 - 36);
+  return Math.max(PREVIEW_MIN_WIDTH, available);
+}
+
+function updatePreviewWidthReadout(explicitWidth = null) {
+  if (!dom.previewWidthReadout || !dom.previewFrameShell) return;
+
+  const measured =
+    typeof explicitWidth === 'number' && Number.isFinite(explicitWidth)
+      ? Math.round(explicitWidth)
+      : Math.round(dom.previewFrameShell.getBoundingClientRect().width);
+
+  let label = '100%';
+  if (state.previewViewport === 'desktop') {
+    label = measured > 0 ? `100% · ${measured}px` : '100%';
+  } else if (state.previewViewport === 'tablet') {
+    label = `${measured > 0 ? measured : 768}px · Tablet`;
+  } else if (state.previewViewport === 'mobile') {
+    label = `${measured > 0 ? measured : 390}px · Mobile`;
+  } else {
+    const px = measured > 0 ? measured : state.previewCustomWidth || PREVIEW_MIN_WIDTH;
+    label = `${px}px · Custom`;
+  }
+
+  dom.previewWidthReadout.textContent = label;
+  dom.previewWidthReadout.classList.toggle('is-custom', state.previewViewport === 'custom');
+
+  if (dom.previewDragBadge && measured > 0) {
+    dom.previewDragBadge.textContent = `${measured}px`;
+  }
+}
+
 function setPreviewViewport(mode) {
   const validModes = ['desktop', 'tablet', 'mobile'];
   const nextMode = validModes.includes(mode) ? mode : 'desktop';
   state.previewViewport = nextMode;
+  state.previewCustomWidth = null;
 
   if (dom.previewFrameShell) {
+    dom.previewFrameShell.style.width = '';
     dom.previewFrameShell.classList.remove('is-desktop', 'is-tablet', 'is-mobile');
     dom.previewFrameShell.classList.add(`is-${nextMode}`);
   }
@@ -3730,14 +4445,144 @@ function setPreviewViewport(mode) {
     btn.classList.toggle('is-active', isActive);
     btn.setAttribute('aria-pressed', String(isActive));
   });
+
+  updatePreviewWidthReadout();
+  window.requestAnimationFrame(() => updatePreviewWidthReadout());
+  window.setTimeout(() => updatePreviewWidthReadout(), 230);
 }
 
-function syncViewerImageVisibility() {
-  if (!dom.viewerImageWrap) return;
-  const shouldShow =
-    state.viewerHasPreviewImage && state.activeViewerTab !== 'preview';
-  dom.viewerImageWrap.hidden = !shouldShow;
+function setViewerFullscreen(enabled) {
+  state.viewerFullscreen = Boolean(enabled);
+  if (dom.viewerDialog) {
+    dom.viewerDialog.classList.toggle('is-fullscreen', state.viewerFullscreen);
+  }
+  if (dom.viewerModal) {
+    dom.viewerModal.classList.toggle('is-viewer-fullscreen', state.viewerFullscreen);
+  }
+  if (dom.viewerFullscreenBtn) {
+    const label = state.viewerFullscreen ? 'Exit Fullscreen' : 'Expand to Fullscreen';
+    dom.viewerFullscreenBtn.setAttribute('aria-label', label);
+    dom.viewerFullscreenBtn.setAttribute('title', label);
+    dom.viewerFullscreenBtn.setAttribute('aria-pressed', String(state.viewerFullscreen));
+  }
+
+  // Clamp custom preview width if exiting fullscreen made the stage narrower
+  if (state.previewViewport === 'custom' && state.previewCustomWidth && dom.previewFrameShell) {
+    window.setTimeout(() => {
+      const maxWidth = getPreviewMaxWidth();
+      if (state.previewCustomWidth > maxWidth) {
+        state.previewCustomWidth = maxWidth;
+        dom.previewFrameShell.style.width = `${maxWidth}px`;
+      }
+      updatePreviewWidthReadout();
+    }, 240);
+  } else if (state.activeViewerTab === 'preview') {
+    window.requestAnimationFrame(() => updatePreviewWidthReadout());
+    window.setTimeout(() => updatePreviewWidthReadout(), 240);
+  }
 }
+
+function syncViewerLayoutMode() {
+  const isPreview = state.activeViewerTab === 'preview';
+  if (dom.viewerDialog) {
+    dom.viewerDialog.classList.toggle('is-preview-mode', isPreview);
+  }
+  if (dom.viewerHeaderPathRow) {
+    dom.viewerHeaderPathRow.hidden = !isPreview;
+  }
+  if (dom.viewerFileSubheader) {
+    dom.viewerFileSubheader.hidden = isPreview;
+  }
+  if (dom.viewerTabsPreviewInfo) {
+    dom.viewerTabsPreviewInfo.hidden = !isPreview;
+  }
+}
+
+function startPreviewResize(event, handleEl) {
+  if (event.pointerType === 'mouse' && event.button !== 0) return;
+  if (!dom.previewFrameShell || !dom.previewResizableWrap || !dom.previewStage) return;
+
+  event.preventDefault();
+
+  const side = handleEl.getAttribute('data-resize-side') === 'left' ? 'left' : 'right';
+  const startX = event.clientX;
+  const startWidth = Math.round(dom.previewFrameShell.getBoundingClientRect().width);
+  const pointerId = event.pointerId;
+
+  state.isResizingPreview = true;
+  document.body.classList.add('is-resizing-preview');
+  dom.previewResizableWrap.classList.add('is-dragging');
+  handleEl.classList.add('is-active');
+
+  if (typeof handleEl.setPointerCapture === 'function') {
+    try {
+      handleEl.setPointerCapture(pointerId);
+    } catch {
+      // Ignore synthetic pointer capture errors
+    }
+  }
+
+  updatePreviewWidthReadout(startWidth);
+
+  const onPointerMove = (moveEvent) => {
+    const dx = moveEvent.clientX - startX;
+    // Symmetrical resize around the centered preview container
+    const delta = side === 'right' ? dx * 2 : -dx * 2;
+    const maxWidth = getPreviewMaxWidth();
+    const nextWidth = Math.max(PREVIEW_MIN_WIDTH, Math.min(maxWidth, Math.round(startWidth + delta)));
+
+    state.previewViewport = 'custom';
+    state.previewCustomWidth = nextWidth;
+
+    dom.previewFrameShell.classList.remove('is-desktop', 'is-tablet', 'is-mobile');
+    dom.previewFrameShell.style.width = `${nextWidth}px`;
+
+    dom.viewerModal.querySelectorAll('[data-preview-viewport]').forEach((btn) => {
+      btn.classList.remove('is-active');
+      btn.setAttribute('aria-pressed', 'false');
+    });
+
+    updatePreviewWidthReadout(nextWidth);
+  };
+
+  const stopResize = () => {
+    window.removeEventListener('pointermove', onPointerMove);
+    window.removeEventListener('pointerup', stopResize);
+    window.removeEventListener('pointercancel', stopResize);
+
+    state.isResizingPreview = false;
+    document.body.classList.remove('is-resizing-preview');
+    dom.previewResizableWrap.classList.remove('is-dragging');
+    handleEl.classList.remove('is-active');
+
+    if (typeof handleEl.releasePointerCapture === 'function') {
+      try {
+        handleEl.releasePointerCapture(pointerId);
+      } catch {
+        // Ignore if already released
+      }
+    }
+  };
+
+  window.addEventListener('pointermove', onPointerMove);
+  window.addEventListener('pointerup', stopResize);
+  window.addEventListener('pointercancel', stopResize);
+}
+
+const previewFrameResizeObserver =
+  typeof ResizeObserver !== 'undefined'
+    ? new ResizeObserver(() => {
+        if (
+          !dom.viewerModal.hidden &&
+          state.activeViewerTab === 'preview' &&
+          !state.isResizingPreview &&
+          dom.previewStage &&
+          !dom.previewStage.hidden
+        ) {
+          updatePreviewWidthReadout();
+        }
+      })
+    : null;
 
 function handlePreviewErrorMessage(event) {
   const data = event?.data;
@@ -3759,11 +4604,10 @@ async function renderLivePreviewForItem(item, { forceReload = false } = {}) {
 
   const renderSeq = ++state.previewRenderSeq;
 
+  syncViewerLayoutMode();
   dom.viewerLoadingState.hidden = true;
   dom.viewerCodeSurface.hidden = true;
   dom.viewerPreviewSurface.hidden = false;
-  dom.copyCodeBtn.hidden = true;
-  syncViewerImageVisibility();
   clearPreviewError();
 
   let codeObj = state.viewerLoadedCode;
@@ -3776,7 +4620,9 @@ async function renderLivePreviewForItem(item, { forceReload = false } = {}) {
     dom.previewReloadBtn.disabled = true;
     dom.previewOpenTabBtn.href = '#';
     dom.previewOpenTabBtn.setAttribute('aria-disabled', 'true');
-    dom.viewerCodeInfo.textContent = 'Loading files for preview...';
+    if (dom.viewerTabsPreviewInfo) {
+      dom.viewerTabsPreviewInfo.textContent = 'Loading files for preview...';
+    }
 
     try {
       codeObj = await loadItemCodeOnDemand(item, { force: forceReload });
@@ -3784,6 +4630,7 @@ async function renderLivePreviewForItem(item, { forceReload = false } = {}) {
       state.viewerLoadedCode = codeObj;
       state.isLoadingViewerCode = false;
       updateViewerTabsVisual(item, codeObj);
+      updateViewerLeftMeta(item, codeObj);
     } catch (err) {
       if (
         renderSeq !== state.previewRenderSeq ||
@@ -3797,7 +4644,9 @@ async function renderLivePreviewForItem(item, { forceReload = false } = {}) {
       dom.viewerPreviewEmpty.hidden = false;
       dom.viewerPreviewEmpty.textContent = `Could not load files for Live Preview: ${err.message}`;
       dom.previewReloadBtn.disabled = false;
-      dom.viewerCodeInfo.textContent = 'Preview unavailable';
+      if (dom.viewerTabsPreviewInfo) {
+        dom.viewerTabsPreviewInfo.textContent = 'Preview unavailable';
+      }
       showToast('Preview load failed', err.message, 'error', 5500);
       return;
     }
@@ -3826,7 +4675,9 @@ async function renderLivePreviewForItem(item, { forceReload = false } = {}) {
     dom.viewerPreviewEmpty.textContent = 'No HTML, CSS, or JavaScript files available to preview.';
     dom.viewerPreviewEmpty.hidden = false;
     dom.previewReloadBtn.disabled = true;
-    dom.viewerCodeInfo.textContent = 'Nothing to preview';
+    if (dom.viewerTabsPreviewInfo) {
+      dom.viewerTabsPreviewInfo.textContent = 'Nothing to preview';
+    }
     return;
   }
 
@@ -3843,16 +4694,39 @@ async function renderLivePreviewForItem(item, { forceReload = false } = {}) {
   dom.viewerPreviewEmpty.hidden = true;
   dom.previewStage.hidden = false;
   dom.previewReloadBtn.disabled = false;
-  setPreviewViewport(state.previewViewport);
+
+  if (state.previewViewport === 'custom' && state.previewCustomWidth) {
+    const clamped = Math.max(
+      PREVIEW_MIN_WIDTH,
+      Math.min(getPreviewMaxWidth(), state.previewCustomWidth)
+    );
+    state.previewCustomWidth = clamped;
+    dom.previewFrameShell.classList.remove('is-desktop', 'is-tablet', 'is-mobile');
+    dom.previewFrameShell.style.width = `${clamped}px`;
+    updatePreviewWidthReadout(clamped);
+  } else {
+    setPreviewViewport(state.previewViewport);
+  }
 
   dom.viewerPreviewIframe.src = nextBlobUrl;
   dom.previewOpenTabBtn.href = nextBlobUrl;
   dom.previewOpenTabBtn.setAttribute('aria-disabled', 'false');
 
   const isFullDoc = /<!doctype\s+html/i.test(html) || /<html[\s>]/i.test(html);
-  dom.viewerCodeInfo.textContent = isFullDoc
-    ? 'Live Preview · Full HTML Document'
-    : 'Live Preview · Combined HTML / CSS / JS';
+  if (dom.viewerTabsPreviewInfo) {
+    dom.viewerTabsPreviewInfo.textContent = isFullDoc
+      ? 'Live Preview · Full HTML Document'
+      : 'Live Preview · Combined HTML / CSS / JS';
+  }
+}
+
+function switchViewerTab(tab) {
+  const item = findLoadedItemById(state.viewingItemId);
+  if (!item || !tab) return;
+  state.viewerTabLockedByUser = true;
+  state.activeViewerTab = tab;
+  updateViewerTabsVisual(item, state.viewerLoadedCode);
+  renderViewerActiveTab(item);
 }
 
 function getPreferredInitialTab(item, code = null) {
@@ -3874,6 +4748,7 @@ async function openViewerModal(itemId) {
   if (!item) return;
 
   cleanupLivePreview();
+  setViewerFullscreen(false);
   setPreviewViewport('desktop');
 
   state.viewingItemId = item.id;
@@ -3883,14 +4758,18 @@ async function openViewerModal(itemId) {
   state.viewerLoadedCode = null;
   state.isLoadingViewerCode = !item.isLegacy && !state.codeCache.has(getItemCacheKey(item));
 
+  syncViewerLayoutMode();
   renderViewerHeaderAndImage(item);
   updateViewerTabsVisual(item, null);
 
   if (state.isLoadingViewerCode) {
+    const slotInfo = CODE_FILE_SLOTS.find((s) => s.key === state.activeViewerTab);
+    if (dom.viewerFileName) {
+      dom.viewerFileName.textContent = slotInfo ? slotInfo.filename : 'index.html';
+    }
     dom.viewerLoadingState.hidden = false;
     dom.viewerCodeSurface.hidden = true;
     dom.viewerPreviewSurface.hidden = true;
-    dom.copyCodeBtn.hidden = false;
     dom.copyCodeBtn.disabled = true;
     dom.viewerCodeInfo.textContent = 'Loading...';
   }
@@ -3905,11 +4784,13 @@ async function openViewerModal(itemId) {
     if (!state.viewerTabLockedByUser) {
       state.activeViewerTab = getPreferredInitialTab(item, code);
     }
+    updateViewerLeftMeta(item, code);
     updateViewerTabsVisual(item, code);
     renderViewerActiveTab(item);
   } catch (err) {
     if (state.viewingItemId !== item.id) return;
     state.isLoadingViewerCode = false;
+    updateViewerLeftMeta(item, null);
     if (state.activeViewerTab === 'preview') {
       dom.viewerLoadingState.hidden = true;
       dom.viewerPreviewSurface.hidden = false;
@@ -3928,6 +4809,112 @@ async function openViewerModal(itemId) {
   }
 }
 
+function openImageLightbox() {
+  if (!state.viewerHasPreviewImage || !state.viewerImageUrl || !dom.imageLightboxModal) return;
+  const item = findLoadedItemById(state.viewingItemId);
+  dom.lightboxTitle.textContent = item ? `${item.title} — Preview` : 'Preview Image';
+  dom.lightboxMeta.textContent = state.viewerImageDimensions || '';
+  dom.lightboxImage.alt = dom.viewerImage.alt || 'Full-size preview';
+  dom.lightboxImage.src = state.viewerImageUrl;
+  openModal(dom.imageLightboxModal);
+}
+
+function closeImageLightbox() {
+  if (!dom.imageLightboxModal || dom.imageLightboxModal.hidden) return;
+  closeModal(dom.imageLightboxModal);
+  if (dom.lightboxImage) {
+    dom.lightboxImage.src = '';
+  }
+}
+
+function setViewerSnapshotState(hasImage) {
+  state.viewerHasPreviewImage = Boolean(hasImage);
+  if (dom.viewerSnapshotMedia) {
+    dom.viewerSnapshotMedia.hidden = !state.viewerHasPreviewImage;
+  }
+  if (dom.viewerSnapshotEmpty) {
+    dom.viewerSnapshotEmpty.hidden = state.viewerHasPreviewImage;
+  }
+  if (dom.viewerSnapshotStatus) {
+    dom.viewerSnapshotStatus.className = `viewer-snapshot-status ${
+      state.viewerHasPreviewImage ? 'is-active' : 'is-empty'
+    }`;
+    dom.viewerSnapshotStatus.textContent = state.viewerHasPreviewImage
+      ? '• Active'
+      : 'No Snapshot';
+  }
+}
+
+function updateViewerLeftMeta(item, code = state.viewerLoadedCode) {
+  if (!dom.viewerLeftMeta || !item) return;
+
+  dom.viewerLeftMeta.textContent = '';
+
+  const typeLabel = item.type === 'page' ? 'Full Page' : 'UI Section';
+  const lastDate = formatDate(item.updatedAt || item.createdAt);
+
+  let sizeText = 'Loading...';
+  if (code) {
+    const totalChars =
+      (code.html || '').length +
+      (code.css || '').length +
+      (code.js || '').length +
+      (code.other || '').length;
+    sizeText = `${totalChars.toLocaleString()} chars`;
+  } else if (item.isLegacy && item.legacyCode) {
+    const totalChars =
+      (item.legacyCode.html || '').length +
+      (item.legacyCode.css || '').length +
+      (item.legacyCode.js || '').length +
+      (item.legacyCode.other || '').length;
+    sizeText = `${totalChars.toLocaleString()} chars`;
+  } else if (!state.isLoadingViewerCode) {
+    sizeText = '—';
+  }
+
+  const segments = [
+    ['Type:', typeLabel],
+    ['Size:', sizeText],
+    ['Last commit:', lastDate],
+  ];
+
+  segments.forEach(([label, value], index) => {
+    if (index > 0) {
+      const sep = document.createElement('span');
+      sep.setAttribute('aria-hidden', 'true');
+      sep.textContent = '·';
+      dom.viewerLeftMeta.appendChild(sep);
+    }
+    const wrap = document.createElement('span');
+    const strong = document.createElement('strong');
+    strong.textContent = `${label} `;
+    wrap.appendChild(strong);
+    wrap.appendChild(document.createTextNode(value));
+    dom.viewerLeftMeta.appendChild(wrap);
+  });
+}
+
+function renderViewerEmptyFiles(item) {
+  if (!dom.viewerEmptyFilesList) return;
+  dom.viewerEmptyFilesList.textContent = '';
+
+  const activeSlots = CODE_FILE_SLOTS.filter((slot) => Boolean(item.files?.[slot.key]));
+  if (activeSlots.length === 0) {
+    const fallback = document.createElement('span');
+    fallback.className = 'viewer-empty-file-pill';
+    fallback.textContent = item.isLegacy ? 'legacy inline code' : 'No code files';
+    dom.viewerEmptyFilesList.appendChild(fallback);
+    return;
+  }
+
+  activeSlots.forEach((slot) => {
+    const chip = document.createElement('span');
+    chip.className = 'viewer-empty-file-pill';
+    chip.textContent = item.files[slot.key];
+    dom.viewerEmptyFilesList.appendChild(chip);
+  });
+}
+
 function renderViewerHeaderAndImage(item) {
   const isPage = item.type === 'page';
   dom.viewerTitle.textContent = item.title;
@@ -3936,9 +4923,18 @@ function renderViewerHeaderAndImage(item) {
   dom.viewerTypeBadge.className = `item-badge ${isPage ? 'item-badge-page' : 'item-badge-section'}`;
   dom.viewerCategoryBadge.textContent = normalizeCategoryName(item.category);
 
-  dom.viewerFolderPath.textContent = item.folderPath
+  const folderDisplay = item.folderPath
     ? `${item.folderPath}/`
-    : 'Legacy inline entry (edit & save to migrate to folder)';
+    : 'Legacy inline entry (edit & save to migrate)';
+  dom.viewerFolderPath.textContent = folderDisplay;
+  dom.viewerFolderPath.title = folderDisplay;
+  if (dom.viewerHeaderFolderPath) {
+    dom.viewerHeaderFolderPath.textContent = folderDisplay;
+    dom.viewerHeaderFolderPath.title = folderDisplay;
+  }
+  const canCopyPath = Boolean(item.folderPath);
+  if (dom.viewerCopyPathBtn) dom.viewerCopyPathBtn.disabled = !canCopyPath;
+  if (dom.viewerHeaderCopyPathBtn) dom.viewerHeaderCopyPathBtn.disabled = !canCopyPath;
 
   dom.viewerMeta.textContent = '';
   const dateNode = document.createElement('span');
@@ -3957,26 +4953,39 @@ function renderViewerHeaderAndImage(item) {
     dom.viewerMeta.appendChild(tagsNode);
   }
 
+  renderViewerEmptyFiles(item);
+  updateViewerLeftMeta(item, state.viewerLoadedCode);
+
   const hasImage = Boolean(getItemImageRepoPath(item) || item.legacyImageUrl);
-  state.viewerHasPreviewImage = false;
-  dom.viewerImageWrap.hidden = true;
+  state.viewerImageUrl = '';
+  state.viewerImageDimensions = '';
+  setViewerSnapshotState(false);
   dom.viewerImage.src = '';
+  if (dom.viewerSnapshotViewport) {
+    dom.viewerSnapshotViewport.scrollTop = 0;
+  }
 
   if (hasImage) {
     resolveItemImageObjectUrl(item).then((url) => {
       if (!url || state.viewingItemId !== item.id) return;
       dom.viewerImage.alt = `${item.title} preview`;
-      dom.viewerImage.src = url;
       dom.viewerImage.onload = () => {
-        if (state.viewingItemId === item.id) {
-          state.viewerHasPreviewImage = true;
-          syncViewerImageVisibility();
+        if (state.viewingItemId !== item.id) return;
+        const w = dom.viewerImage.naturalWidth || 0;
+        const h = dom.viewerImage.naturalHeight || 0;
+        state.viewerImageDimensions = w && h ? `${w} × ${h} px` : '';
+        state.viewerImageUrl = url;
+        setViewerSnapshotState(true);
+        if (dom.viewerSnapshotViewport) {
+          dom.viewerSnapshotViewport.scrollTop = 0;
         }
       };
       dom.viewerImage.onerror = () => {
-        state.viewerHasPreviewImage = false;
-        dom.viewerImageWrap.hidden = true;
+        state.viewerImageUrl = '';
+        state.viewerImageDimensions = '';
+        setViewerSnapshotState(false);
       };
+      dom.viewerImage.src = url;
     });
   }
 }
@@ -4015,15 +5024,19 @@ function renderViewerActiveTab(item) {
     return;
   }
 
-  // Leaving Live Preview: release Blob URL, clear error bar, restore header preview image
+  // Leaving Live Preview: release Blob URL, clear error bar, restore 2-column code layout
   cleanupLivePreview();
   dom.viewerPreviewSurface.hidden = true;
-  syncViewerImageVisibility();
+  syncViewerLayoutMode();
+
+  const slotInfo = CODE_FILE_SLOTS.find((s) => s.key === tab);
+  if (dom.viewerFileName) {
+    dom.viewerFileName.textContent = slotInfo ? slotInfo.filename : 'index.html';
+  }
 
   if (state.isLoadingViewerCode || !state.viewerLoadedCode) {
     dom.viewerLoadingState.hidden = false;
     dom.viewerCodeSurface.hidden = true;
-    dom.copyCodeBtn.hidden = false;
     dom.copyCodeBtn.disabled = true;
     dom.viewerCodeInfo.textContent = 'Loading...';
     return;
@@ -4031,7 +5044,6 @@ function renderViewerActiveTab(item) {
 
   dom.viewerLoadingState.hidden = true;
   dom.viewerCodeSurface.hidden = false;
-  dom.copyCodeBtn.hidden = false;
 
   const codeObj = state.viewerLoadedCode;
   const code = codeObj[tab] || '';
@@ -4049,14 +5061,58 @@ function renderViewerActiveTab(item) {
   dom.copyCodeBtn.disabled = false;
 
   const lines = code.split(/\r\n|\r|\n/);
-  const slotInfo = CODE_FILE_SLOTS.find((s) => s.key === tab);
-  const fileLabel = slotInfo ? `${slotInfo.filename} · ` : '';
-  dom.viewerCodeInfo.textContent = `${fileLabel}${lines.length} ${
+  dom.viewerCodeInfo.textContent = `${lines.length.toLocaleString()} ${
     lines.length === 1 ? 'line' : 'lines'
-  } · ${code.length} chars`;
+  } · ${code.length.toLocaleString()} chars · UTF-8`;
   dom.viewerLineNumbers.textContent = lines.map((_, idx) => idx + 1).join('\n');
   dom.viewerCodeContent.textContent = code;
   dom.viewerCodeSurface.scrollTop = 0;
+}
+
+async function copyTextToClipboard(text) {
+  if (!text) return false;
+  if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      // Fall through to execCommand fallback
+    }
+  }
+
+  const tempTextarea = document.createElement('textarea');
+  tempTextarea.value = text;
+  tempTextarea.style.position = 'fixed';
+  tempTextarea.style.opacity = '0';
+  document.body.appendChild(tempTextarea);
+  tempTextarea.select();
+  let copied = false;
+  try {
+    copied = document.execCommand('copy');
+  } catch {
+    copied = false;
+  }
+  tempTextarea.remove();
+  return copied;
+}
+
+async function copyViewerGitHubPath(triggerBtn) {
+  const item = findLoadedItemById(state.viewingItemId);
+  if (!item?.folderPath) return;
+
+  const pathText = `${item.folderPath}/`;
+  const copied = await copyTextToClipboard(pathText);
+  if (copied) {
+    if (triggerBtn) {
+      triggerBtn.classList.add('is-copied');
+      window.setTimeout(() => {
+        triggerBtn.classList.remove('is-copied');
+      }, 1800);
+    }
+    showToast('GitHub path copied', pathText, 'success', 2400);
+  } else {
+    showToast('Copy failed', 'Clipboard access was blocked by the browser.', 'error');
+  }
 }
 
 async function copyCurrentViewerCode() {
@@ -4064,31 +5120,7 @@ async function copyCurrentViewerCode() {
   const code = state.viewerLoadedCode[state.activeViewerTab] || '';
   if (!code.trim()) return;
 
-  let copied = false;
-  if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
-    try {
-      await navigator.clipboard.writeText(code);
-      copied = true;
-    } catch {
-      copied = false;
-    }
-  }
-
-  if (!copied) {
-    const tempTextarea = document.createElement('textarea');
-    tempTextarea.value = code;
-    tempTextarea.style.position = 'fixed';
-    tempTextarea.style.opacity = '0';
-    document.body.appendChild(tempTextarea);
-    tempTextarea.select();
-    try {
-      copied = document.execCommand('copy');
-    } catch {
-      copied = false;
-    }
-    tempTextarea.remove();
-  }
-
+  const copied = await copyTextToClipboard(code);
   if (copied) {
     const originalLabel = dom.copyCodeBtnLabel.textContent;
     dom.copyCodeBtnLabel.textContent = 'Copied';
@@ -4252,6 +5284,7 @@ async function handleConfirmDelete() {
       state.viewingItemId = null;
       state.viewerLoadedCode = null;
       cleanupLivePreview();
+      setViewerFullscreen(false);
       closeModal(dom.viewerModal);
     }
 
@@ -4402,7 +5435,7 @@ function bindEvents() {
   dom.sectionImageInput.addEventListener('change', (e) => {
     const file = e.target.files?.[0];
     if (file) {
-      handleSelectedImageFile(file);
+      handleSelectedImageFile(file, { source: 'picker' });
     }
   });
 
@@ -4423,12 +5456,15 @@ function bindEvents() {
   dom.imageDropzone.addEventListener('drop', (e) => {
     const file = e.dataTransfer?.files?.[0];
     if (file) {
-      handleSelectedImageFile(file);
+      handleSelectedImageFile(file, { source: 'drop' });
     }
   });
 
+  // Global Ctrl+V / Cmd+V screenshot paste while Add/Edit modal is open
+  document.addEventListener('paste', handleFormModalPaste);
+
   dom.removeImageBtn.addEventListener('click', () => {
-    state.selectedImageFile = null;
+    clearSelectedImageAsset();
     state.removeExistingImage = true;
     state.existingImagePath = '';
     state.existingImageUrl = '';
@@ -4436,8 +5472,12 @@ function bindEvents() {
     dom.sectionImageInput.value = '';
     dom.imagePreviewBox.hidden = true;
     dom.imagePreviewImg.src = '';
-    dom.uploadDropzoneLabel.textContent =
-      'Choose or drop a preview image (saved as preview.<ext> in item folder)';
+    dom.imagePreviewName.textContent = '';
+    if (dom.imagePreviewSub) {
+      dom.imagePreviewSub.textContent = '';
+      dom.imagePreviewSub.hidden = true;
+    }
+    dom.uploadDropzoneLabel.textContent = DEFAULT_UPLOAD_DROPZONE_TEXT;
   });
 
   bindCodeTextareaHelpers();
@@ -4446,12 +5486,7 @@ function bindEvents() {
   dom.viewerModal.querySelectorAll('[data-viewer-tab]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const tab = btn.getAttribute('data-viewer-tab');
-      const item = findLoadedItemById(state.viewingItemId);
-      if (!item || !tab) return;
-      state.viewerTabLockedByUser = true;
-      state.activeViewerTab = tab;
-      updateViewerTabsVisual(item, state.viewerLoadedCode);
-      renderViewerActiveTab(item);
+      switchViewerTab(tab);
     });
   });
 
@@ -4461,6 +5496,17 @@ function bindEvents() {
       setPreviewViewport(mode);
     });
   });
+
+  // Mouse-Resizable Preview Handles (Left & Right Edges)
+  [dom.previewResizeLeft, dom.previewResizeRight].forEach((handleEl) => {
+    if (!handleEl) return;
+    handleEl.addEventListener('pointerdown', (e) => startPreviewResize(e, handleEl));
+    handleEl.addEventListener('dblclick', () => setPreviewViewport('desktop'));
+  });
+
+  if (previewFrameResizeObserver && dom.previewFrameShell) {
+    previewFrameResizeObserver.observe(dom.previewFrameShell);
+  }
 
   dom.previewReloadBtn.addEventListener('click', () => {
     const item = findLoadedItemById(state.viewingItemId);
@@ -4483,6 +5529,23 @@ function bindEvents() {
 
   dom.copyCodeBtn.addEventListener('click', copyCurrentViewerCode);
 
+  if (dom.viewerCopyPathBtn) {
+    dom.viewerCopyPathBtn.addEventListener('click', () =>
+      copyViewerGitHubPath(dom.viewerCopyPathBtn)
+    );
+  }
+  if (dom.viewerHeaderCopyPathBtn) {
+    dom.viewerHeaderCopyPathBtn.addEventListener('click', () =>
+      copyViewerGitHubPath(dom.viewerHeaderCopyPathBtn)
+    );
+  }
+
+  if (dom.viewerFullscreenBtn) {
+    dom.viewerFullscreenBtn.addEventListener('click', () => {
+      setViewerFullscreen(!state.viewerFullscreen);
+    });
+  }
+
   dom.viewerEditBtn.addEventListener('click', () => {
     if (state.viewingItemId) {
       openEditItemModal(state.viewingItemId);
@@ -4495,6 +5558,37 @@ function bindEvents() {
     }
   });
 
+  // Left Column Snapshot Actions & Click-to-Zoom Lightbox
+  if (dom.viewerImageTrigger) {
+    dom.viewerImageTrigger.addEventListener('click', openImageLightbox);
+  }
+  if (dom.viewerImageZoomBtn) {
+    dom.viewerImageZoomBtn.addEventListener('click', openImageLightbox);
+  }
+  if (dom.viewerOpenLiveBtn) {
+    dom.viewerOpenLiveBtn.addEventListener('click', () => switchViewerTab('preview'));
+  }
+  if (dom.viewerLaunchLiveBtn) {
+    dom.viewerLaunchLiveBtn.addEventListener('click', () => switchViewerTab('preview'));
+  }
+  if (dom.viewerAddSnapshotBtn) {
+    dom.viewerAddSnapshotBtn.addEventListener('click', () => {
+      if (state.viewingItemId) {
+        openEditItemModal(state.viewingItemId);
+      }
+    });
+  }
+  if (dom.closeLightboxBtn) {
+    dom.closeLightboxBtn.addEventListener('click', closeImageLightbox);
+  }
+  if (dom.imageLightboxModal) {
+    dom.imageLightboxModal.addEventListener('click', (e) => {
+      if (e.target === dom.imageLightboxModal) {
+        closeImageLightbox();
+      }
+    });
+  }
+
   // Delete Confirmation
   dom.confirmDeleteBtn.addEventListener('click', handleConfirmDelete);
 
@@ -4506,7 +5600,9 @@ function bindEvents() {
       const modalEl = modalId ? document.getElementById(modalId) : null;
       if (modalEl) {
         if (modalEl === dom.viewerModal) {
+          closeImageLightbox();
           cleanupLivePreview();
+          setViewerFullscreen(false);
           state.viewingItemId = null;
           state.viewerLoadedCode = null;
         }
@@ -4519,7 +5615,9 @@ function bindEvents() {
     overlay.addEventListener('click', (e) => {
       if (e.target === overlay && !state.isSaving && !state.isMigrating) {
         if (overlay === dom.viewerModal) {
+          closeImageLightbox();
           cleanupLivePreview();
+          setViewerFullscreen(false);
           state.viewingItemId = null;
           state.viewerLoadedCode = null;
         }
@@ -4530,7 +5628,12 @@ function bindEvents() {
 
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape' && !state.isSaving && !state.isMigrating) {
+      if (dom.imageLightboxModal && !dom.imageLightboxModal.hidden) {
+        closeImageLightbox();
+        return;
+      }
       cleanupLivePreview();
+      setViewerFullscreen(false);
       state.viewingItemId = null;
       state.viewerLoadedCode = null;
       closeAllModals();
