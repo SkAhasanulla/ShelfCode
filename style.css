@@ -1785,6 +1785,7 @@ code {
 
 .modal-overlay.modal-layer-confirm,
 #deleteModal,
+#permanentDeleteModal,
 #cacheConfirmModal {
   z-index: 1100;
 }
@@ -1895,9 +1896,27 @@ code {
 }
 
 #deleteModal .modal-footer,
+#permanentDeleteModal .modal-footer,
 #cacheConfirmModal .modal-footer {
   padding: 16px 24px 20px;
   margin-top: 0;
+}
+
+.delete-confirm-sub {
+  margin: -6px 0 0;
+  font-size: 0.82rem;
+  color: var(--text-muted);
+  line-height: 1.5;
+}
+
+.delete-confirm-sub code {
+  font-family: var(--font-mono);
+  font-size: 0.78rem;
+  background-color: var(--bg-code-inline);
+  padding: 1px 5px;
+  border-radius: 4px;
+  color: var(--text-secondary);
+  word-break: break-all;
 }
 
 .delete-confirm-text {
@@ -4828,6 +4847,245 @@ body.is-resizing-preview {
     flex: 1;
     min-height: 0;
   }
+}
+
+/* ==========================================================================
+   30-Day Recycle Bin, Stage A/B Banners, Expiration Pills & Bin Cards
+   ========================================================================== */
+
+.btn-warning {
+  background-color: #d97706;
+  border-color: #d97706;
+  color: #ffffff;
+}
+
+.btn-warning:hover:not(:disabled) {
+  background-color: #b45309;
+  border-color: #b45309;
+}
+
+.btn-warning:active:not(:disabled) {
+  background-color: #92400e;
+}
+
+:root[data-theme='light'] .btn-warning {
+  background-color: #d97706;
+  border-color: #d97706;
+  color: #ffffff;
+}
+
+:root[data-theme='light'] .btn-warning:hover:not(:disabled) {
+  background-color: #b45309;
+  border-color: #b45309;
+}
+
+/* Sidebar Recycle Bin Navigation Item & Live Badge */
+.nav-item-trash {
+  margin-top: 2px;
+}
+
+.nav-count-trash {
+  background-color: var(--bg-code-inline);
+  color: var(--text-secondary);
+}
+
+.nav-count-trash.has-items {
+  background-color: var(--warning-bg);
+  color: var(--warning-text);
+  border: 1px solid var(--warning-border);
+}
+
+.nav-count-trash.has-urgent {
+  background-color: var(--danger-bg);
+  color: var(--danger-text-strong);
+  border: 1px solid var(--danger-border);
+}
+
+.nav-item-trash.is-active .nav-count-trash {
+  background-color: rgba(255, 255, 255, 0.16);
+  color: var(--text-primary);
+  border-color: transparent;
+}
+
+/* Toolbar Heading Right Group (Count + Empty Recycle Bin CTA) */
+.toolbar-heading-right {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  flex-shrink: 0;
+}
+
+/* Stage A: 3-Day Early Warning Banner (Amber) */
+.inline-alert-icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 34px;
+  height: 34px;
+  border-radius: var(--radius-sm);
+}
+
+.inline-alert-warning {
+  background-color: var(--warning-bg);
+  border-color: var(--warning-border);
+}
+
+.inline-alert-warning .inline-alert-icon {
+  background-color: rgba(245, 158, 11, 0.16);
+  color: var(--warning);
+}
+
+.inline-alert-warning .inline-alert-content strong {
+  color: var(--warning-text);
+}
+
+.inline-alert-warning .inline-alert-content p {
+  color: var(--text-secondary);
+}
+
+/* Stage B: Urgent 1-Hour Grace Period Auto-Purge Banner (Red/Amber) */
+.inline-alert-urgent {
+  background: linear-gradient(
+    90deg,
+    var(--danger-bg) 0%,
+    rgba(245, 158, 11, 0.09) 100%
+  );
+  border-color: var(--danger-border);
+  box-shadow: 0 4px 16px rgba(239, 68, 68, 0.12);
+}
+
+.inline-alert-urgent .inline-alert-icon {
+  background-color: rgba(239, 68, 68, 0.18);
+  color: var(--danger);
+}
+
+.inline-alert-urgent .inline-alert-content strong {
+  color: var(--danger-text-strong);
+}
+
+.inline-alert-urgent .inline-alert-content p {
+  color: var(--danger-text);
+}
+
+.bin-grace-countdown-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  margin: 0 2px;
+  border-radius: 5px;
+  font-family: var(--font-mono);
+  font-size: 0.82rem;
+  font-weight: 700;
+  background-color: var(--danger);
+  color: #ffffff;
+  letter-spacing: 0.02em;
+}
+
+/* Viewer Modal Trash Badge */
+.item-badge-trash {
+  background-color: var(--danger-bg);
+  border: 1px solid var(--danger-border);
+  color: var(--danger-text-strong);
+}
+
+/* Recycle Bin Cards */
+.section-card--binned {
+  border-color: var(--border-subtle);
+}
+
+.section-card--binned:hover {
+  border-color: var(--border-strong);
+}
+
+.section-card--binned.is-grace-urgent {
+  border-color: var(--danger-border);
+}
+
+/* Color-Coded Expiration Badge on Binned Cards */
+.bin-expiry-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 2px;
+}
+
+.bin-expiry-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+
+.bin-expiry-pill.is-safe {
+  background-color: var(--bg-code-inline);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+}
+
+.bin-expiry-pill.is-warning {
+  background-color: var(--warning-bg);
+  border: 1px solid var(--warning-border);
+  color: var(--warning-text);
+}
+
+.bin-expiry-pill.is-grace {
+  background-color: var(--danger-bg);
+  border: 1px solid var(--danger-border);
+  color: var(--danger-text-strong);
+  font-family: var(--font-mono);
+  animation: binGracePulse 1.6s ease-in-out infinite;
+}
+
+@keyframes binGracePulse {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.34);
+  }
+  50% {
+    box-shadow: 0 0 0 5px rgba(239, 68, 68, 0);
+  }
+}
+
+.bin-deleted-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin-top: 2px;
+  font-size: 0.76rem;
+  color: var(--text-muted);
+}
+
+.bin-original-path {
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  color: var(--text-secondary);
+  background-color: var(--bg-code-inline);
+  padding: 2px 6px;
+  border-radius: 4px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 100%;
+  display: inline-block;
+}
+
+.card-action-restore {
+  color: var(--success-text);
+  font-weight: 600;
+}
+
+.card-action-restore:hover:not(:disabled) {
+  color: var(--success-text-strong);
 }
 
 @media (max-width: 680px) {

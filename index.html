@@ -147,6 +147,17 @@
             <span class="nav-count tabular-nums" id="countArchives">0</span>
           </button>
 
+          <button type="button" class="nav-item nav-item-trash" id="navTrashBtn" data-view-filter="trash">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polyline points="3 6 5 6 21 6"></polyline>
+              <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
+              <line x1="10" y1="11" x2="10" y2="17"></line>
+              <line x1="14" y1="11" x2="14" y2="17"></line>
+            </svg>
+            <span>Recycle Bin</span>
+            <span class="nav-count nav-count-trash tabular-nums" id="countTrash" hidden>0</span>
+          </button>
+
           <div class="sidebar-nav-spacer"></div>
 
           <button type="button" class="nav-item" id="navAddItemBtn">
@@ -291,6 +302,60 @@
               </button>
             </div>
           </div>
+          <!-- Stage B: Urgent 1-Hour Grace Period Auto-Purge Banner (Expired Items) -->
+          <div id="binGraceBanner" class="inline-alert inline-alert-urgent" role="alert" aria-live="polite" hidden>
+            <div class="inline-alert-icon" aria-hidden="true">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="12" cy="12" r="10"></circle>
+                <polyline points="12 6 12 12 16 14"></polyline>
+              </svg>
+            </div>
+            <div class="inline-alert-content">
+              <strong id="binGraceTitle">Expired items scheduled for permanent deletion</strong>
+              <p id="binGraceText" class="tabular-nums"></p>
+            </div>
+            <div class="inline-alert-actions">
+              <button type="button" class="btn btn-secondary btn-sm" id="binGraceReviewBtn">
+                Review &amp; Restore
+              </button>
+              <button type="button" class="btn btn-danger btn-sm" id="binGracePurgeNowBtn">
+                Delete Expired Now
+              </button>
+            </div>
+          </div>
+
+          <!-- Stage A: 3-Day Early Warning Banner -->
+          <div id="binWarningBanner" class="inline-alert inline-alert-warning" role="status" hidden>
+            <div class="inline-alert-icon" aria-hidden="true">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path>
+                <line x1="12" y1="9" x2="12" y2="13"></line>
+                <line x1="12" y1="17" x2="12.01" y2="17"></line>
+              </svg>
+            </div>
+            <div class="inline-alert-content">
+              <strong>Recycle Bin items expiring soon</strong>
+              <p id="binWarningText"></p>
+            </div>
+            <div class="inline-alert-actions">
+              <button type="button" class="btn btn-secondary btn-sm" id="binWarningReviewBtn">
+                Review Recycle Bin
+              </button>
+              <button
+                type="button"
+                class="icon-btn icon-btn-sm"
+                id="binWarningDismissBtn"
+                aria-label="Dismiss expiration warning"
+                title="Dismiss warning"
+              >
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <line x1="18" y1="6" x2="6" y2="18"></line>
+                  <line x1="6" y1="6" x2="18" y2="18"></line>
+                </svg>
+              </button>
+            </div>
+          </div>
+
           <!-- Workspace Header & Search / Filter Controls -->
           <section class="toolbar-section" aria-label="Search and filter items">
             <div class="toolbar-heading-row">
@@ -300,7 +365,16 @@
                   Organize reusable UI sections and full-page layouts into structured GitHub folders with on-demand loading.
                 </p>
               </div>
-              <div class="toolbar-stats tabular-nums" id="resultsCountText">0 items</div>
+              <div class="toolbar-heading-right">
+                <div class="toolbar-stats tabular-nums" id="resultsCountText">0 items</div>
+                <button type="button" class="btn btn-danger btn-sm" id="emptyTrashBtn" hidden disabled>
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <polyline points="3 6 5 6 21 6"></polyline>
+                    <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
+                  </svg>
+                  <span>Empty Recycle Bin</span>
+                </button>
+              </div>
             </div>
 
             <div class="controls-bar">
@@ -1067,6 +1141,7 @@
               <h2 id="viewerTitle" class="modal-title"></h2>
               <span id="viewerTypeBadge" class="item-badge"></span>
               <span id="viewerCategoryBadge" class="item-badge item-badge-category"></span>
+              <span id="viewerTrashBadge" class="item-badge item-badge-trash" hidden>In Recycle Bin</span>
             </div>
             <div class="viewer-header-subrow">
               <div id="viewerMeta" class="viewer-meta"></div>
@@ -1110,6 +1185,20 @@
                 <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
               </svg>
               <span>Delete</span>
+            </button>
+            <button type="button" class="btn btn-primary btn-sm" id="viewerRestoreBtn" hidden>
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polyline points="1 4 1 10 7 10"></polyline>
+                <path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"></path>
+              </svg>
+              <span>Restore</span>
+            </button>
+            <button type="button" class="btn btn-danger-ghost btn-sm" id="viewerPermDeleteBtn" hidden>
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polyline points="3 6 5 6 21 6"></polyline>
+                <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
+              </svg>
+              <span>Delete Permanently</span>
             </button>
             <span class="viewer-actions-divider" aria-hidden="true"></span>
             <button
@@ -1541,7 +1630,7 @@
     </div>
 
     <!-- =================================================================== -->
-    <!-- MODAL 4: Delete Confirmation                                        -->
+    <!-- MODAL 4: Move to Recycle Bin (Soft Delete Confirmation)             -->
     <!-- =================================================================== -->
     <div
       id="deleteModal"
@@ -1553,7 +1642,7 @@
     >
       <div class="modal-dialog modal-sm">
         <div class="modal-header">
-          <h2 id="deleteModalTitle" class="modal-title">Delete Item</h2>
+          <h2 id="deleteModalTitle" class="modal-title">Move to Recycle Bin</h2>
           <button type="button" class="icon-btn" data-close-modal="deleteModal" aria-label="Close confirmation">
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <line x1="18" y1="6" x2="6" y2="18"></line>
@@ -1563,14 +1652,52 @@
         </div>
         <div class="modal-body">
           <p class="delete-confirm-text">
-            Are you sure you want to delete <strong id="deleteSectionName"></strong>? This will remove all files inside <code id="deleteFolderPath"></code> and update <code>data.json</code> on GitHub.
+            <strong id="deleteSectionName"></strong> will be moved to the Recycle Bin for <strong>30 days</strong> before permanent deletion from GitHub. You can restore it anytime from the bin.
+          </p>
+          <p class="delete-confirm-sub">
+            Files remain intact at <code id="deleteFolderPath"></code> until permanently removed.
           </p>
         </div>
         <div class="modal-footer">
           <button type="button" class="btn btn-secondary" data-close-modal="deleteModal">Cancel</button>
-          <button type="button" class="btn btn-danger" id="confirmDeleteBtn">
+          <button type="button" class="btn btn-warning" id="confirmDeleteBtn">
             <span class="btn-spinner" aria-hidden="true" hidden></span>
-            <span class="btn-label">Delete from GitHub</span>
+            <span class="btn-label">Move to Recycle Bin</span>
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- =================================================================== -->
+    <!-- MODAL 4A: Permanent Deletion / Empty Bin Confirmation               -->
+    <!-- =================================================================== -->
+    <div
+      id="permanentDeleteModal"
+      class="modal-overlay modal-layer-confirm"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="permanentDeleteTitle"
+      hidden
+    >
+      <div class="modal-dialog modal-sm">
+        <div class="modal-header">
+          <h2 id="permanentDeleteTitle" class="modal-title">Permanently Delete</h2>
+          <button type="button" class="icon-btn" data-close-modal="permanentDeleteModal" aria-label="Close confirmation">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <line x1="18" y1="6" x2="6" y2="18"></line>
+              <line x1="6" y1="6" x2="18" y2="18"></line>
+            </svg>
+          </button>
+        </div>
+        <div class="modal-body">
+          <p class="delete-confirm-text" id="permanentDeleteMessage"></p>
+          <p class="delete-confirm-sub" id="permanentDeleteSub" hidden></p>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-secondary" data-close-modal="permanentDeleteModal">Cancel</button>
+          <button type="button" class="btn btn-danger" id="confirmPermanentDeleteBtn">
+            <span class="btn-spinner" aria-hidden="true" hidden></span>
+            <span class="btn-label" id="confirmPermanentDeleteLabel">Delete Permanently</span>
           </button>
         </div>
       </div>

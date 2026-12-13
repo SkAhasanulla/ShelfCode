@@ -15,6 +15,12 @@ const DEFAULT_PAGE_SIZE = 48;
 const CACHE_PREFIX = 'shelfcode_cache::';
 const MANIFEST_FILE_PATH = 'data.json';
 const MANIFEST_SCHEMA_VERSION = 2;
+const TRASH_INDEX_PATH = 'trash/index.json';
+const TRASH_RETENTION_DAYS = 30;
+const TRASH_RETENTION_MS = TRASH_RETENTION_DAYS * 24 * 60 * 60 * 1000;
+const TRASH_EARLY_WARN_MS = 3 * 24 * 60 * 60 * 1000;
+const TRASH_GRACE_MS = 60 * 60 * 1000; // 1-hour safety window
+const BIN_GRACE_STORAGE_PREFIX = 'shelfcode_bin_grace_';
 const GITHUB_API_BASE = 'https://api.github.com';
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024; // 10 MB
 const MAX_ZIP_BYTES = 25 * 1024 * 1024; // 25 MB (26214400 bytes)
@@ -163,6 +169,11 @@ function createEmptyManifest(timestamp = new Date().toISOString()) {
     };
     customCategories[key] = [];
   });
+  indexes.trash = {
+    path: TRASH_INDEX_PATH,
+    count: 0,
+    updatedAt: timestamp,
+  };
   return {
     schemaVersion: MANIFEST_SCHEMA_VERSION,
     updatedAt: timestamp,
@@ -174,7 +185,7 @@ function createEmptyManifest(timestamp = new Date().toISOString()) {
 function loadSavedView() {
   try {
     const saved = sessionStorage.getItem(VIEW_STORAGE_KEY);
-    if (saved === 'all' || INDEX_TYPES[saved]) {
+    if (saved === 'all' || saved === 'trash' || INDEX_TYPES[saved]) {
       return saved;
     }
   } catch {
@@ -246,12 +257,23 @@ const state = {
   loadedTypes: new Set(),
   loadingTypes: new Set(),
 
+  // 30-Day Recycle Bin & 1-Hour Grace Period Auto-Purge
+  trashItems: [],
+  trashSha: null,
+  trashSyncedTimestamp: null,
+  trashLoaded: false,
+  trashLoading: false,
+  binWarningDismissed: false,
+  binEarlyWarnToastedNamespaces: new Set(),
+  isAutoPurgingBin: false,
+  binAutoPurgeBackoffUntil: 0,
+
   isManifestLoading: false,
   isSaving: false,
   syncStatus: 'idle', // 'idle' | 'cached' | 'syncing' | 'synced' | 'error'
 
   // Filters, Sorting & Pagination
-  activeView: loadSavedView(), // 'all' | 'section' | 'page' | 'archive'
+  activeView: loadSavedView(), // 'all' | 'section' | 'page' | 'archive' | 'trash'
   activeCategory: 'all',
   searchQuery: '',
   activeTag: null,
@@ -261,6 +283,7 @@ const state = {
 
   // Viewer Modal & Live Preview
   viewingItemId: null,
+  viewingItemIsTrash: false,
   activeViewerTab: 'html',
   viewerTabLockedByUser: false,
   viewerFullscreen: false,
@@ -278,8 +301,9 @@ const state = {
   currentPreviewId: null,
   previewRenderSeq: 0,
 
-  // Delete & Cache Confirmation Modals
+  // Delete, Permanent Purge & Cache Confirmation Modals
   pendingDeleteId: null,
+  pendingPermanentAction: null, // { mode: 'single' | 'empty-all' | 'purge-expired', itemId?: string } | null
   pendingCacheAction: null, // 'clear-cache' | 'wipe-all' | null
 
   // Add / Edit Form State
@@ -338,10 +362,12 @@ const dom = {
   navPagesLabel: document.getElementById('navPagesLabel'),
   navArchivesBtn: document.getElementById('navArchivesBtn'),
   navArchivesLabel: document.getElementById('navArchivesLabel'),
+  navTrashBtn: document.getElementById('navTrashBtn'),
   countAllItems: document.getElementById('countAllItems'),
   countSections: document.getElementById('countSections'),
   countPages: document.getElementById('countPages'),
   countArchives: document.getElementById('countArchives'),
+  countTrash: document.getElementById('countTrash'),
   navAddItemBtn: document.getElementById('navAddItemBtn'),
   navAddItemLabel: document.getElementById('navAddItemLabel'),
   navSettingsBtn: document.getElementById('navSettingsBtn'),
@@ -374,6 +400,18 @@ const dom = {
   migrationBannerDesc: document.getElementById('migrationBannerDesc'),
   migrateNowBtn: document.getElementById('migrateNowBtn'),
   migrateNowBtnLabel: document.getElementById('migrateNowBtnLabel'),
+
+  // Recycle Bin Stage A & Stage B Alert Banners + Empty Bin CTA
+  binGraceBanner: document.getElementById('binGraceBanner'),
+  binGraceTitle: document.getElementById('binGraceTitle'),
+  binGraceText: document.getElementById('binGraceText'),
+  binGraceReviewBtn: document.getElementById('binGraceReviewBtn'),
+  binGracePurgeNowBtn: document.getElementById('binGracePurgeNowBtn'),
+  binWarningBanner: document.getElementById('binWarningBanner'),
+  binWarningText: document.getElementById('binWarningText'),
+  binWarningReviewBtn: document.getElementById('binWarningReviewBtn'),
+  binWarningDismissBtn: document.getElementById('binWarningDismissBtn'),
+  emptyTrashBtn: document.getElementById('emptyTrashBtn'),
 
   resultsCountText: document.getElementById('resultsCountText'),
   searchInput: document.getElementById('searchInput'),
@@ -507,12 +545,15 @@ const dom = {
   viewerTitle: document.getElementById('viewerTitle'),
   viewerTypeBadge: document.getElementById('viewerTypeBadge'),
   viewerCategoryBadge: document.getElementById('viewerCategoryBadge'),
+  viewerTrashBadge: document.getElementById('viewerTrashBadge'),
   viewerMeta: document.getElementById('viewerMeta'),
   viewerHeaderPathRow: document.getElementById('viewerHeaderPathRow'),
   viewerHeaderFolderPath: document.getElementById('viewerHeaderFolderPath'),
   viewerHeaderCopyPathBtn: document.getElementById('viewerHeaderCopyPathBtn'),
   viewerEditBtn: document.getElementById('viewerEditBtn'),
   viewerDeleteBtn: document.getElementById('viewerDeleteBtn'),
+  viewerRestoreBtn: document.getElementById('viewerRestoreBtn'),
+  viewerPermDeleteBtn: document.getElementById('viewerPermDeleteBtn'),
   viewerFullscreenBtn: document.getElementById('viewerFullscreenBtn'),
   viewerWorkspace: document.getElementById('viewerWorkspace'),
   viewerLeftCol: document.getElementById('viewerLeftCol'),
@@ -574,11 +615,19 @@ const dom = {
   previewDragBadge: document.getElementById('previewDragBadge'),
   viewerPreviewIframe: document.getElementById('viewerPreviewIframe'),
 
-  // Delete Confirmation Modal
+  // Soft Delete Confirmation Modal
   deleteModal: document.getElementById('deleteModal'),
   deleteSectionName: document.getElementById('deleteSectionName'),
   deleteFolderPath: document.getElementById('deleteFolderPath'),
   confirmDeleteBtn: document.getElementById('confirmDeleteBtn'),
+
+  // Permanent Delete / Empty Recycle Bin Modal
+  permanentDeleteModal: document.getElementById('permanentDeleteModal'),
+  permanentDeleteTitle: document.getElementById('permanentDeleteTitle'),
+  permanentDeleteMessage: document.getElementById('permanentDeleteMessage'),
+  permanentDeleteSub: document.getElementById('permanentDeleteSub'),
+  confirmPermanentDeleteBtn: document.getElementById('confirmPermanentDeleteBtn'),
+  confirmPermanentDeleteLabel: document.getElementById('confirmPermanentDeleteLabel'),
 
   // Browser Cache & Wipe Confirmation Modal
   cacheConfirmModal: document.getElementById('cacheConfirmModal'),
@@ -721,6 +770,9 @@ function getDefaultViewForWorkspace() {
 }
 
 function ensureValidActiveViewForWorkspace() {
+  if (state.activeView === 'trash') {
+    return;
+  }
   const mode = getActiveWorkspaceMode();
   if (mode === 'code-sections') {
     state.activeView = 'section';
@@ -948,11 +1000,127 @@ function writeCachedTypeIndex(type, items, manifestUpdatedAt, cfg = state.config
   }
 }
 
+function getTrashCacheKey(cfg = state.config) {
+  return `${getCacheNamespace(cfg)}::index::trash`;
+}
+
+function getBinGraceStorageKey(cfg = state.config) {
+  return `${BIN_GRACE_STORAGE_PREFIX}${cfg.owner.toLowerCase()}/${cfg.repo.toLowerCase()}/${cfg.branch}`;
+}
+
+function readBinGraceMap(cfg = state.config) {
+  if (!hasRepoConfig(cfg)) return {};
+  try {
+    const raw = localStorage.getItem(getBinGraceStorageKey(cfg));
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const clean = {};
+    Object.entries(parsed).forEach(([id, ts]) => {
+      const num = Number(ts);
+      if (id && Number.isFinite(num) && num > 0) {
+        clean[id] = num;
+      }
+    });
+    return clean;
+  } catch {
+    return {};
+  }
+}
+
+function writeBinGraceMap(map, cfg = state.config) {
+  if (!hasRepoConfig(cfg)) return;
+  const key = getBinGraceStorageKey(cfg);
+  try {
+    const entries = Object.entries(map || {}).filter(([, ts]) => Number.isFinite(Number(ts)) && Number(ts) > 0);
+    if (entries.length === 0) {
+      localStorage.removeItem(key);
+      return;
+    }
+    localStorage.setItem(key, JSON.stringify(Object.fromEntries(entries)));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+function clearBinGraceForItems(itemIds, cfg = state.config) {
+  if (!hasRepoConfig(cfg) || !Array.isArray(itemIds) || itemIds.length === 0) return;
+  const map = readBinGraceMap(cfg);
+  let changed = false;
+  itemIds.forEach((id) => {
+    if (Object.prototype.hasOwnProperty.call(map, id)) {
+      delete map[id];
+      changed = true;
+    }
+  });
+  if (changed) {
+    writeBinGraceMap(map, cfg);
+  }
+}
+
+function clearBinGraceForRepo(cfg = state.config) {
+  if (!hasRepoConfig(cfg)) return;
+  try {
+    localStorage.removeItem(getBinGraceStorageKey(cfg));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+function clearAllBinGraceStorage() {
+  try {
+    const keysToRemove = [];
+    for (let i = 0; i < localStorage.length; i += 1) {
+      const key = localStorage.key(i);
+      if (key && key.startsWith(BIN_GRACE_STORAGE_PREFIX)) {
+        keysToRemove.push(key);
+      }
+    }
+    keysToRemove.forEach((k) => localStorage.removeItem(k));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+function readCachedTrashIndex(cfg = state.config) {
+  if (!hasRepoConfig(cfg)) return null;
+  try {
+    const raw = localStorage.getItem(getTrashCacheKey(cfg));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || !Array.isArray(parsed.items)) return null;
+    return {
+      items: parsed.items.map(normalizeTrashItem),
+      manifestUpdatedAt: parsed.manifestUpdatedAt || null,
+      cachedAt: parsed.cachedAt || null,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function writeCachedTrashIndex(items, manifestUpdatedAt, cfg = state.config) {
+  if (!hasRepoConfig(cfg)) return;
+  try {
+    localStorage.setItem(
+      getTrashCacheKey(cfg),
+      JSON.stringify({
+        items: items.map(serializeTrashItem),
+        manifestUpdatedAt: manifestUpdatedAt || null,
+        cachedAt: new Date().toISOString(),
+      })
+    );
+  } catch {
+    // Ignore storage quota errors gracefully
+  }
+}
+
 function clearRepoBrowserCache(cfg = state.config) {
   if (!hasRepoConfig(cfg)) return;
   try {
     localStorage.removeItem(getManifestCacheKey(cfg));
     localStorage.removeItem(getRepoSizeCacheKey(cfg));
+    localStorage.removeItem(getTrashCacheKey(cfg));
     INDEX_TYPE_KEYS.forEach((type) => {
       localStorage.removeItem(getIndexCacheKey(type, cfg));
     });
@@ -976,6 +1144,7 @@ function clearSessionCaches({ includeIndexedDB = false, cfg = state.config } = {
 }
 
 function resetInMemoryLibraryState() {
+  stopBinGraceCountdownTimer();
   state.manifest = createEmptyManifest();
   state.manifestSha = null;
   state.isLegacyManifest = false;
@@ -984,9 +1153,18 @@ function resetInMemoryLibraryState() {
   state.indexSyncedTimestamps = createEmptyTypeMap(() => null);
   state.loadedTypes.clear();
   state.loadingTypes.clear();
+  state.trashItems = [];
+  state.trashSha = null;
+  state.trashSyncedTimestamp = null;
+  state.trashLoaded = false;
+  state.trashLoading = false;
+  state.binWarningDismissed = false;
+  state.isAutoPurgingBin = false;
+  state.binAutoPurgeBackoffUntil = 0;
   state.syncStatus = 'idle';
   state.repoSizeKB = null;
   clearSessionCaches();
+  hideBinAlertBanners();
 }
 
 function hasRepoConfig(cfg = state.config) {
@@ -1393,6 +1571,15 @@ function findLoadedItemById(itemId) {
   return null;
 }
 
+function findTrashItemById(itemId) {
+  if (!itemId) return null;
+  return state.trashItems.find((it) => it.id === itemId) || null;
+}
+
+function findItemAnywhereById(itemId) {
+  return findLoadedItemById(itemId) || findTrashItemById(itemId);
+}
+
 function getCategoriesForType(type, extraCategory = '') {
   const key = normalizeTypeKey(type);
   const defaults = INDEX_TYPES[key].defaultCategories || [];
@@ -1496,6 +1683,19 @@ function normalizeManifestObject(raw) {
           : base.updatedAt,
     };
   });
+
+  const rawTrashIdx = raw?.indexes?.trash;
+  base.indexes.trash = {
+    path:
+      typeof rawTrashIdx?.path === 'string' && rawTrashIdx.path
+        ? rawTrashIdx.path
+        : TRASH_INDEX_PATH,
+    count: Number.isFinite(Number(rawTrashIdx?.count)) ? Math.max(0, Number(rawTrashIdx.count)) : 0,
+    updatedAt:
+      typeof rawTrashIdx?.updatedAt === 'string' && rawTrashIdx.updatedAt
+        ? rawTrashIdx.updatedAt
+        : base.updatedAt,
+  };
 
   return base;
 }
@@ -1668,6 +1868,44 @@ function serializeItemForIndex(item) {
     },
     createdAt: item.createdAt,
     updatedAt: item.updatedAt,
+  };
+}
+
+function normalizeTrashItem(raw) {
+  const originalType = normalizeTypeKey(raw?.originalType || raw?.type);
+  const base = normalizeItem({ ...raw, type: originalType });
+  const deletedMs = raw?.deletedAt ? new Date(raw.deletedAt).getTime() : NaN;
+  const safeDeletedAt = Number.isFinite(deletedMs)
+    ? new Date(deletedMs).toISOString()
+    : new Date().toISOString();
+  const baseDeletedMs = new Date(safeDeletedAt).getTime();
+  const expiresMs = raw?.expiresAt ? new Date(raw.expiresAt).getTime() : NaN;
+  const safeExpiresAt = Number.isFinite(expiresMs)
+    ? new Date(expiresMs).toISOString()
+    : new Date(baseDeletedMs + TRASH_RETENTION_MS).toISOString();
+
+  return {
+    ...base,
+    type: originalType,
+    originalType,
+    deletedAt: safeDeletedAt,
+    expiresAt: safeExpiresAt,
+    isBinned: true,
+  };
+}
+
+function serializeTrashItem(item) {
+  const base = serializeItemForIndex(item);
+  const originalType = normalizeTypeKey(item.originalType || item.type);
+  const deletedAt = item.deletedAt || new Date().toISOString();
+  const expiresAt =
+    item.expiresAt || new Date(new Date(deletedAt).getTime() + TRASH_RETENTION_MS).toISOString();
+  return {
+    ...base,
+    type: originalType,
+    originalType,
+    deletedAt,
+    expiresAt,
   };
 }
 
@@ -2140,6 +2378,64 @@ async function commitTypeIndexToGitHub(type, items, sha, commitMessage, cfg = st
   const serialized = items.map(serializeItemForIndex);
   const base64 = encodeBase64UTF8(`${JSON.stringify(serialized, null, 2)}\n`);
   return putGitHubBase64File(indexPath, base64, commitMessage, sha, cfg);
+}
+
+/**
+ * Fetches trash/index.json gracefully (treats 404 as empty array []).
+ */
+async function fetchTrashIndexFromGitHub(rawCfg = state.config) {
+  const indexPath = state.manifest.indexes?.trash?.path || TRASH_INDEX_PATH;
+  const cfg = sanitizeRepoConfig(rawCfg);
+
+  const file = await fetchGitHubFileRaw(indexPath, cfg);
+  if (!file) {
+    return { items: [], sha: null, exists: false };
+  }
+
+  const rawText = decodeBase64UTF8(file.base64);
+  if (!rawText.trim()) {
+    return { items: [], sha: file.sha, exists: true };
+  }
+
+  let parsed;
+  try {
+    parsed = JSON.parse(rawText);
+  } catch (err) {
+    throw new Error(`Could not parse ${indexPath}: ${err.message}`);
+  }
+
+  const arr = Array.isArray(parsed)
+    ? parsed
+    : Array.isArray(parsed?.items)
+      ? parsed.items
+      : [];
+
+  return {
+    items: arr.map(normalizeTrashItem),
+    sha: file.sha,
+    exists: true,
+  };
+}
+
+async function commitTrashIndexToGitHub(items, sha, commitMessage, cfg = state.config) {
+  const indexPath = state.manifest.indexes?.trash?.path || TRASH_INDEX_PATH;
+  const serialized = items.map(serializeTrashItem);
+  const base64 = encodeBase64UTF8(`${JSON.stringify(serialized, null, 2)}\n`);
+  return putGitHubBase64File(indexPath, base64, commitMessage, sha, cfg);
+}
+
+async function deleteItemFilesFromGitHub(item, commitPrefix, cfg = state.config) {
+  if (!item) return;
+  if (item.folderPath) {
+    await deleteGitHubFolderContents(item.folderPath, commitPrefix, cfg);
+    if (item.files?.image) {
+      invalidateImageCachePath(`${item.folderPath}/${item.files.image}`, cfg);
+    }
+  } else if (item.legacyImagePath) {
+    await deleteGitHubFile(item.legacyImagePath, `${commitPrefix}: remove legacy image`, null, cfg);
+    invalidateImageCachePath(item.legacyImagePath, cfg);
+  }
+  state.codeCache.delete(getItemCacheKey(item));
 }
 
 async function commitManifestToGitHub(manifest, sha, commitMessage, cfg = state.config) {
@@ -2827,6 +3123,9 @@ function getRequiredTypesForView(view = state.activeView) {
 
 function isActiveViewLoading() {
   if (state.isManifestLoading) return true;
+  if (state.activeView === 'trash') {
+    return state.trashLoading && !state.trashLoaded;
+  }
   const required = getRequiredTypesForView(state.activeView);
   return required.some((type) => state.loadingTypes.has(type) && !state.loadedTypes.has(type));
 }
@@ -2839,6 +3138,26 @@ function hydrateFromBrowserCacheForView(view = state.activeView) {
 
   state.manifest = normalizeManifestObject(cachedManifestEntry.manifest);
   state.isLegacyManifest = Boolean(cachedManifestEntry.isLegacyManifest);
+
+  // Also hydrate cached trash index if present
+  const cachedTrash = readCachedTrashIndex(state.config);
+  if (cachedTrash) {
+    state.trashItems = cachedTrash.items;
+    state.trashSyncedTimestamp = cachedTrash.manifestUpdatedAt;
+    state.trashLoaded = true;
+  }
+
+  if (view === 'trash') {
+    if (cachedTrash || (state.manifest.indexes?.trash?.count || 0) === 0) {
+      if (!cachedTrash) {
+        state.trashItems = [];
+        state.trashLoaded = true;
+      }
+      state.syncStatus = 'cached';
+      return true;
+    }
+    return false;
+  }
 
   const required = getRequiredTypesForView(view);
   let hydratedAnyIndex = false;
@@ -2861,13 +3180,94 @@ function hydrateFromBrowserCacheForView(view = state.activeView) {
 }
 
 /**
+ * Loads trash/index.json on demand or in the background and runs Stage A / Stage B grace checks.
+ */
+async function ensureTrashIndexLoaded({ force = false, background = false } = {}) {
+  if (!hasRepoConfig()) return;
+
+  const targetNamespace = getCacheNamespace(state.config);
+  const manifestTrashMeta = state.manifest.indexes?.trash;
+  const manifestUpdatedAt = manifestTrashMeta?.updatedAt || null;
+  const manifestCount = manifestTrashMeta?.count ?? 0;
+
+  if (!force && !state.trashLoaded) {
+    const cached = readCachedTrashIndex(state.config);
+    if (cached) {
+      state.trashItems = cached.items;
+      state.trashSyncedTimestamp = cached.manifestUpdatedAt;
+      state.trashLoaded = true;
+    }
+  }
+
+  const isTimestampStale = Boolean(
+    manifestUpdatedAt && state.trashSyncedTimestamp !== manifestUpdatedAt
+  );
+  const isCountMismatch = state.trashItems.length !== manifestCount;
+
+  // Optimization: if manifest explicitly says 0 and we have 0 and not forced, no fetch needed
+  if (!force && !state.isLegacyManifest && manifestCount === 0 && state.trashItems.length === 0) {
+    state.trashLoaded = true;
+    state.trashSyncedTimestamp = manifestUpdatedAt;
+    evaluateRecycleBinNotificationsAndGrace();
+    return;
+  }
+
+  const needsFetch =
+    force || !state.trashLoaded || isTimestampStale || isCountMismatch || state.isLegacyManifest;
+
+  if (!needsFetch) {
+    evaluateRecycleBinNotificationsAndGrace();
+    return;
+  }
+
+  state.trashLoading = true;
+  if (!background) {
+    setSyncIndicator(true);
+    renderAll();
+  }
+
+  try {
+    const res = await fetchTrashIndexFromGitHub(state.config);
+    if (getCacheNamespace(state.config) !== targetNamespace) return;
+
+    state.trashItems = res.items;
+    state.trashSha = res.sha;
+    state.trashLoaded = true;
+    const syncedStamp = manifestUpdatedAt || new Date().toISOString();
+    state.trashSyncedTimestamp = syncedStamp;
+    if (state.manifest.indexes?.trash) {
+      state.manifest.indexes.trash.count = res.items.length;
+    }
+    writeCachedTrashIndex(res.items, syncedStamp, state.config);
+  } catch (err) {
+    if (!background) {
+      throw err;
+    }
+  } finally {
+    if (getCacheNamespace(state.config) === targetNamespace) {
+      state.trashLoading = false;
+      if (!background) {
+        setSyncIndicator(false);
+      }
+      evaluateRecycleBinNotificationsAndGrace();
+      renderAll();
+    }
+  }
+}
+
+/**
  * Lazy-loads only the sharded index file(s) needed by `view`:
  * - Sections -> ONLY sections/index.json
  * - Pages    -> ONLY pages/index.json
+ * - Recycle Bin -> ONLY trash/index.json
  * - All Items -> Promise.all for any unloaded/stale indexes
  */
 async function ensureViewIndexesLoaded(view = state.activeView, { force = false } = {}) {
   if (!hasRepoConfig()) return;
+  if (view === 'trash') {
+    await ensureTrashIndexLoaded({ force, background: false });
+    return;
+  }
   if (state.isLegacyManifest && !force) return;
 
   const requiredTypes = getRequiredTypesForView(view);
@@ -2964,7 +3364,9 @@ async function loadLibrary({ force = false, silent = false } = {}) {
     await idbClearImagesForRepo(state.config);
     clearSessionCaches();
     // Invalidate cached index timestamps for unloaded types so switching views later pulls fresh data
-    const activeTypes = new Set(getRequiredTypesForView(state.activeView));
+    const activeTypes = new Set(
+      state.activeView === 'trash' ? [] : getRequiredTypesForView(state.activeView)
+    );
     INDEX_TYPE_KEYS.forEach((type) => {
       if (!activeTypes.has(type)) {
         state.loadedTypes.delete(type);
@@ -2976,12 +3378,24 @@ async function loadLibrary({ force = false, silent = false } = {}) {
         }
       }
     });
+    if (state.activeView !== 'trash') {
+      state.trashLoaded = false;
+      state.trashSyncedTimestamp = null;
+      try {
+        localStorage.removeItem(getTrashCacheKey(state.config));
+      } catch {
+        // Ignore
+      }
+    }
   }
 
   // Zero-delay startup hydration from browser cache
   const hadWarmCache = !force && hydrateFromBrowserCacheForView(state.activeView);
   if (hadWarmCache) {
     renderAll();
+    if (state.trashLoaded && state.trashItems.length > 0) {
+      evaluateRecycleBinNotificationsAndGrace();
+    }
   } else {
     state.isManifestLoading = true;
     state.syncStatus = 'syncing';
@@ -3015,12 +3429,29 @@ async function loadLibrary({ force = false, silent = false } = {}) {
         state.indexSyncedTimestamps[type] = state.manifest.updatedAt;
         writeCachedTypeIndex(type, items, state.manifest.updatedAt, state.config);
       });
+      if (state.activeView === 'trash') {
+        await ensureTrashIndexLoaded({ force, background: false });
+      }
     } else {
       // Lazy-load ONLY the index(es) needed by the currently active view
       await ensureViewIndexesLoaded(state.activeView, { force });
     }
 
     if (getCacheNamespace(state.config) !== targetNamespace) return;
+
+    // Background Recycle Bin check for Stage A (3-day warning) & Stage B (1-hour grace auto-purge)
+    if (state.activeView !== 'trash') {
+      const trashCountInManifest = state.manifest.indexes?.trash?.count || 0;
+      const hasCachedTrashOrGrace =
+        state.trashItems.length > 0 || Object.keys(readBinGraceMap(state.config)).length > 0;
+      if (trashCountInManifest > 0 || hasCachedTrashOrGrace || state.isLegacyManifest) {
+        ensureTrashIndexLoaded({ force, background: true });
+      } else {
+        state.trashItems = [];
+        state.trashLoaded = true;
+        evaluateRecycleBinNotificationsAndGrace();
+      }
+    }
 
     state.syncStatus = 'synced';
     if (!silent) {
@@ -3120,6 +3551,18 @@ async function handleMigrateLegacyLibrary() {
       writeCachedTypeIndex(type, mergedItems, nowIso, state.config);
     }
 
+    const existingTrash = await fetchTrashIndexFromGitHub(state.config);
+    newManifest.indexes.trash = {
+      path: TRASH_INDEX_PATH,
+      count: existingTrash.items.length,
+      updatedAt: nowIso,
+    };
+    state.trashItems = existingTrash.items;
+    state.trashSha = existingTrash.sha;
+    state.trashLoaded = true;
+    state.trashSyncedTimestamp = nowIso;
+    writeCachedTrashIndex(existingTrash.items, nowIso, state.config);
+
     setMigrateProgress(true, 'Updating data.json...');
     const freshManifestMeta = await fetchGitHubFileRaw(MANIFEST_FILE_PATH, state.config);
     const newManifestSha = await commitManifestToGitHub(
@@ -3160,12 +3603,22 @@ function getManifestTypeCount(type) {
   return state.manifest.indexes?.[type]?.count || 0;
 }
 
+function getManifestTrashCount() {
+  if (state.trashLoaded) {
+    return state.trashItems.length;
+  }
+  return state.manifest.indexes?.trash?.count || 0;
+}
+
 function getManifestTotalCount() {
   const allowed = getAllowedTypesForWorkspace();
   return allowed.reduce((sum, type) => sum + getManifestTypeCount(type), 0);
 }
 
 function getItemsForActiveView() {
+  if (state.activeView === 'trash') {
+    return state.trashItems || [];
+  }
   const allowed = getAllowedTypesForWorkspace();
   if (INDEX_TYPES[state.activeView] && allowed.includes(state.activeView)) {
     return state.itemsByType[state.activeView] || [];
@@ -3220,6 +3673,7 @@ function getFilteredItems() {
   const query = state.searchQuery.trim().toLowerCase();
   const activeTagLower = state.activeTag ? state.activeTag.toLowerCase() : '';
   const viewItems = getItemsForActiveView();
+  const isTrashView = state.activeView === 'trash';
 
   const filtered = viewItems.filter((item) => {
     if (
@@ -3244,8 +3698,8 @@ function getFilteredItems() {
     if (state.sortBy === 'title') {
       return a.title.localeCompare(b.title);
     }
-    const timeA = new Date(a.createdAt).getTime() || 0;
-    const timeB = new Date(b.createdAt).getTime() || 0;
+    const timeA = new Date(isTrashView ? a.deletedAt || a.createdAt : a.createdAt).getTime() || 0;
+    const timeB = new Date(isTrashView ? b.deletedAt || b.createdAt : b.createdAt).getTime() || 0;
     return state.sortBy === 'oldest' ? timeA - timeB : timeB - timeA;
   });
 
@@ -3489,12 +3943,23 @@ function renderSidebarNavCounts() {
   const pagesCount = getManifestTypeCount('page');
   const archivesCount = getManifestTypeCount('archive');
   const totalCount = getManifestTotalCount();
+  const trashCount = getManifestTrashCount();
 
   dom.countAllItems.textContent = String(totalCount);
   dom.countSections.textContent = String(sectionsCount);
   dom.countPages.textContent = String(pagesCount);
   if (dom.countArchives) {
     dom.countArchives.textContent = String(archivesCount);
+  }
+  if (dom.countTrash) {
+    dom.countTrash.textContent = String(trashCount);
+    dom.countTrash.hidden = trashCount <= 0;
+    const hasUrgentTrash = state.trashItems.some((it) => {
+      const exp = new Date(it.expiresAt).getTime();
+      return Number.isFinite(exp) && Date.now() >= exp;
+    });
+    dom.countTrash.classList.toggle('has-items', trashCount > 0 && !hasUrgentTrash);
+    dom.countTrash.classList.toggle('has-urgent', trashCount > 0 && hasUrgentTrash);
   }
 
   // Mode-aware sidebar navigation visibility & labels
@@ -3540,6 +4005,9 @@ function renderSidebarNavCounts() {
   if (dom.navArchivesBtn) {
     dom.navArchivesBtn.classList.toggle('is-active', state.activeView === 'archive');
   }
+  if (dom.navTrashBtn) {
+    dom.navTrashBtn.classList.toggle('is-active', state.activeView === 'trash');
+  }
 
   if (dom.topbarWorkspaceRoot) {
     dom.topbarWorkspaceRoot.textContent = activeWs ? activeWs.name : 'Library';
@@ -3550,6 +4018,7 @@ function renderSidebarNavCounts() {
     section: mode === 'code-sections' ? 'All Sections' : 'Sections',
     page: mode === 'code-pages' ? 'All Pages' : 'Pages',
     archive: 'All Archives',
+    trash: 'Recycle Bin',
   };
   const baseLabel = viewTitleMap[state.activeView] || 'All Items';
   const contextParts = [baseLabel];
@@ -3561,7 +4030,22 @@ function renderSidebarNavCounts() {
   }
   dom.topbarContextLabel.textContent = contextParts.join(' / ');
 
-  if (mode === 'zip-vault') {
+  const isTrashView = state.activeView === 'trash';
+  if (dom.emptyTrashBtn) {
+    dom.emptyTrashBtn.hidden = !isTrashView || !hasRepoConfig();
+    dom.emptyTrashBtn.disabled = trashCount === 0 || state.isSaving || state.isAutoPurgingBin;
+  }
+
+  if (isTrashView) {
+    dom.workspaceTitle.textContent = 'Recycle Bin';
+    if (dom.librarySummaryText) {
+      dom.librarySummaryText.textContent =
+        'Items stay here for 30 days before permanent removal from GitHub.';
+    }
+    if (dom.searchInput) {
+      dom.searchInput.placeholder = 'Search Recycle Bin by title...';
+    }
+  } else if (mode === 'zip-vault') {
     dom.workspaceTitle.textContent = activeWs ? activeWs.name : 'ZIP / Theme Vault';
     if (dom.librarySummaryText) {
       dom.librarySummaryText.textContent =
@@ -3936,12 +4420,64 @@ async function triggerArchiveDownload(item, triggerBtn = null) {
   }
 }
 
+function getTrashItemExpiryStatus(item, graceMap = null, nowMs = Date.now()) {
+  const expiresMs = new Date(item.expiresAt).getTime();
+  const remainingMs = Number.isFinite(expiresMs) ? expiresMs - nowMs : TRASH_RETENTION_MS;
+
+  if (remainingMs <= 0) {
+    const map = graceMap || readBinGraceMap(state.config);
+    const graceDeadline = Number(map[item.id]);
+    const graceRemainingMs =
+      Number.isFinite(graceDeadline) && graceDeadline > nowMs
+        ? graceDeadline - nowMs
+        : 0;
+    return {
+      tier: 'grace',
+      remainingMs: 0,
+      graceRemainingMs,
+      label:
+        graceRemainingMs > 0
+          ? `Auto-deleting in ${formatGraceDurationText(graceRemainingMs)}`
+          : 'Auto-deleting soon',
+    };
+  }
+
+  const daysLeft = Math.ceil(remainingMs / (24 * 60 * 60 * 1000));
+  if (remainingMs <= TRASH_EARLY_WARN_MS) {
+    const label =
+      daysLeft <= 1
+        ? remainingMs < 24 * 60 * 60 * 1000
+          ? `${Math.max(1, Math.ceil(remainingMs / (60 * 60 * 1000)))}h left`
+          : '1 day left'
+        : `${daysLeft} days left`;
+    return {
+      tier: 'warning',
+      remainingMs,
+      graceRemainingMs: 0,
+      label,
+    };
+  }
+
+  return {
+    tier: 'safe',
+    remainingMs,
+    graceRemainingMs: 0,
+    label: `${daysLeft} days left`,
+  };
+}
+
 function buildItemCard(item) {
+  const isBinned = Boolean(item.isBinned || state.activeView === 'trash');
   const isPage = item.type === 'page';
   const isArchive = item.type === 'archive';
+  const graceMap = isBinned ? readBinGraceMap(state.config) : null;
+  const expiryStatus = isBinned ? getTrashItemExpiryStatus(item, graceMap) : null;
+
   const card = document.createElement('article');
   card.className = `section-card${isPage ? ' section-card--page' : ''}${
     isArchive ? ' section-card--archive' : ''
+  }${isBinned ? ' section-card--binned' : ''}${
+    expiryStatus?.tier === 'grace' ? ' is-grace-urgent' : ''
   }`;
 
   const previewBtn = document.createElement('button');
@@ -3949,9 +4485,13 @@ function buildItemCard(item) {
   previewBtn.className = 'card-preview-trigger';
   previewBtn.setAttribute(
     'aria-label',
-    isArchive ? `View details for ${item.title}` : `View code for ${item.title}`
+    isBinned
+      ? `Preview ${item.title} from Recycle Bin`
+      : isArchive
+        ? `View details for ${item.title}`
+        : `View code for ${item.title}`
   );
-  previewBtn.addEventListener('click', () => openViewerModal(item.id));
+  previewBtn.addEventListener('click', () => openViewerModal(item.id, { fromTrash: isBinned }));
 
   const hasImage = Boolean(getItemImageRepoPath(item) || item.legacyImageUrl);
   if (hasImage) {
@@ -4030,48 +4570,82 @@ function buildItemCard(item) {
 
   body.appendChild(badgesRow);
 
+  if (isBinned && expiryStatus) {
+    const expiryRow = document.createElement('div');
+    expiryRow.className = 'bin-expiry-row';
+
+    const expiryPill = document.createElement('span');
+    expiryPill.className = `bin-expiry-pill is-${expiryStatus.tier} tabular-nums`;
+    if (expiryStatus.tier === 'grace') {
+      expiryPill.setAttribute('data-bin-grace-id', item.id);
+    }
+    expiryPill.textContent = expiryStatus.label;
+    expiryRow.appendChild(expiryPill);
+    body.appendChild(expiryRow);
+  }
+
   const titleBtn = document.createElement('button');
   titleBtn.type = 'button';
   titleBtn.className = 'card-title-btn';
   titleBtn.textContent = item.title;
-  titleBtn.addEventListener('click', () => openViewerModal(item.id));
+  titleBtn.addEventListener('click', () => openViewerModal(item.id, { fromTrash: isBinned }));
   body.appendChild(titleBtn);
 
-  const metaLine = document.createElement('div');
-  metaLine.className = 'card-meta-line';
+  if (isBinned) {
+    const binMeta = document.createElement('div');
+    binMeta.className = 'bin-deleted-meta';
 
-  if (isArchive) {
-    if (item.files?.zip) {
-      const zipNameSpan = document.createElement('span');
-      zipNameSpan.className = 'card-meta-langs';
-      zipNameSpan.textContent = item.files.zip;
-      metaLine.appendChild(zipNameSpan);
+    const deletedLine = document.createElement('span');
+    deletedLine.className = 'tabular-nums';
+    deletedLine.textContent = `Deleted ${formatDate(item.deletedAt)}`;
+    binMeta.appendChild(deletedLine);
 
-      const sep = document.createElement('span');
-      sep.setAttribute('aria-hidden', 'true');
-      sep.textContent = '·';
-      metaLine.appendChild(sep);
+    if (item.folderPath) {
+      const pathCode = document.createElement('code');
+      pathCode.className = 'bin-original-path';
+      pathCode.textContent = `${item.folderPath}/`;
+      pathCode.title = `${item.folderPath}/`;
+      binMeta.appendChild(pathCode);
     }
+
+    body.appendChild(binMeta);
   } else {
-    const langs = getItemFileBadges(item);
-    if (langs.length > 0) {
-      const langsSpan = document.createElement('span');
-      langsSpan.className = 'card-meta-langs';
-      langsSpan.textContent = langs.join(' / ');
-      metaLine.appendChild(langsSpan);
+    const metaLine = document.createElement('div');
+    metaLine.className = 'card-meta-line';
 
-      const sep = document.createElement('span');
-      sep.setAttribute('aria-hidden', 'true');
-      sep.textContent = '·';
-      metaLine.appendChild(sep);
+    if (isArchive) {
+      if (item.files?.zip) {
+        const zipNameSpan = document.createElement('span');
+        zipNameSpan.className = 'card-meta-langs';
+        zipNameSpan.textContent = item.files.zip;
+        metaLine.appendChild(zipNameSpan);
+
+        const sep = document.createElement('span');
+        sep.setAttribute('aria-hidden', 'true');
+        sep.textContent = '·';
+        metaLine.appendChild(sep);
+      }
+    } else {
+      const langs = getItemFileBadges(item);
+      if (langs.length > 0) {
+        const langsSpan = document.createElement('span');
+        langsSpan.className = 'card-meta-langs';
+        langsSpan.textContent = langs.join(' / ');
+        metaLine.appendChild(langsSpan);
+
+        const sep = document.createElement('span');
+        sep.setAttribute('aria-hidden', 'true');
+        sep.textContent = '·';
+        metaLine.appendChild(sep);
+      }
     }
-  }
 
-  const dateSpan = document.createElement('span');
-  dateSpan.className = 'tabular-nums';
-  dateSpan.textContent = formatDate(item.createdAt);
-  metaLine.appendChild(dateSpan);
-  body.appendChild(metaLine);
+    const dateSpan = document.createElement('span');
+    dateSpan.className = 'tabular-nums';
+    dateSpan.textContent = formatDate(item.createdAt);
+    metaLine.appendChild(dateSpan);
+    body.appendChild(metaLine);
+  }
 
   if (item.tags.length > 0) {
     const tagsLine = document.createElement('div');
@@ -4103,51 +4677,80 @@ function buildItemCard(item) {
   const leftActions = document.createElement('div');
   leftActions.className = 'card-footer-actions';
 
-  const viewBtn = document.createElement('button');
-  viewBtn.type = 'button';
-  viewBtn.className = 'card-action-link card-action-primary';
-  viewBtn.textContent = isArchive ? 'View Details' : 'View Code';
-  viewBtn.addEventListener('click', () => openViewerModal(item.id));
-  leftActions.appendChild(viewBtn);
-
-  if (isArchive) {
-    const dlBtn = document.createElement('button');
-    dlBtn.type = 'button';
-    dlBtn.className = 'card-action-link card-action-download';
-    dlBtn.disabled = !item.files?.zip || state.downloadingItemIds.has(item.id);
-
-    const spinner = document.createElement('span');
-    spinner.className = 'btn-spinner';
-    spinner.setAttribute('aria-hidden', 'true');
-    spinner.hidden = !state.downloadingItemIds.has(item.id);
-
-    const dlLabel = document.createElement('span');
-    dlLabel.className = 'btn-label';
-    dlLabel.textContent = state.downloadingItemIds.has(item.id) ? 'Downloading...' : 'Download ZIP';
-
-    dlBtn.appendChild(spinner);
-    dlBtn.appendChild(dlLabel);
-    dlBtn.addEventListener('click', () => triggerArchiveDownload(item, dlBtn));
-    leftActions.appendChild(dlBtn);
-  }
-
   const rightActions = document.createElement('div');
   rightActions.className = 'card-footer-actions';
 
-  const editBtn = document.createElement('button');
-  editBtn.type = 'button';
-  editBtn.className = 'card-action-link';
-  editBtn.textContent = 'Edit';
-  editBtn.addEventListener('click', () => openEditItemModal(item.id));
+  if (isBinned) {
+    const previewLinkBtn = document.createElement('button');
+    previewLinkBtn.type = 'button';
+    previewLinkBtn.className = 'card-action-link card-action-primary';
+    previewLinkBtn.textContent = 'Preview';
+    previewLinkBtn.addEventListener('click', () => openViewerModal(item.id, { fromTrash: true }));
+    leftActions.appendChild(previewLinkBtn);
 
-  const deleteBtn = document.createElement('button');
-  deleteBtn.type = 'button';
-  deleteBtn.className = 'card-action-link card-action-danger';
-  deleteBtn.textContent = 'Delete';
-  deleteBtn.addEventListener('click', () => openDeleteModal(item.id));
+    const restoreBtn = document.createElement('button');
+    restoreBtn.type = 'button';
+    restoreBtn.className = 'card-action-link card-action-restore';
+    restoreBtn.textContent = 'Restore';
+    restoreBtn.disabled = state.isSaving || state.isAutoPurgingBin;
+    restoreBtn.addEventListener('click', () => handleRestoreTrashItem(item.id));
+    rightActions.appendChild(restoreBtn);
 
-  rightActions.appendChild(editBtn);
-  rightActions.appendChild(deleteBtn);
+    const permDeleteBtn = document.createElement('button');
+    permDeleteBtn.type = 'button';
+    permDeleteBtn.className = 'card-action-link card-action-danger';
+    permDeleteBtn.textContent = 'Delete Permanently';
+    permDeleteBtn.disabled = state.isSaving || state.isAutoPurgingBin;
+    permDeleteBtn.addEventListener('click', () =>
+      openPermanentDeleteModal({ mode: 'single', itemId: item.id })
+    );
+    rightActions.appendChild(permDeleteBtn);
+  } else {
+    const viewBtn = document.createElement('button');
+    viewBtn.type = 'button';
+    viewBtn.className = 'card-action-link card-action-primary';
+    viewBtn.textContent = isArchive ? 'View Details' : 'View Code';
+    viewBtn.addEventListener('click', () => openViewerModal(item.id));
+    leftActions.appendChild(viewBtn);
+
+    if (isArchive) {
+      const dlBtn = document.createElement('button');
+      dlBtn.type = 'button';
+      dlBtn.className = 'card-action-link card-action-download';
+      dlBtn.disabled = !item.files?.zip || state.downloadingItemIds.has(item.id);
+
+      const spinner = document.createElement('span');
+      spinner.className = 'btn-spinner';
+      spinner.setAttribute('aria-hidden', 'true');
+      spinner.hidden = !state.downloadingItemIds.has(item.id);
+
+      const dlLabel = document.createElement('span');
+      dlLabel.className = 'btn-label';
+      dlLabel.textContent = state.downloadingItemIds.has(item.id)
+        ? 'Downloading...'
+        : 'Download ZIP';
+
+      dlBtn.appendChild(spinner);
+      dlBtn.appendChild(dlLabel);
+      dlBtn.addEventListener('click', () => triggerArchiveDownload(item, dlBtn));
+      leftActions.appendChild(dlBtn);
+    }
+
+    const editBtn = document.createElement('button');
+    editBtn.type = 'button';
+    editBtn.className = 'card-action-link';
+    editBtn.textContent = 'Edit';
+    editBtn.addEventListener('click', () => openEditItemModal(item.id));
+
+    const deleteBtn = document.createElement('button');
+    deleteBtn.type = 'button';
+    deleteBtn.className = 'card-action-link card-action-danger';
+    deleteBtn.textContent = 'Delete';
+    deleteBtn.addEventListener('click', () => openDeleteModal(item.id));
+
+    rightActions.appendChild(editBtn);
+    rightActions.appendChild(deleteBtn);
+  }
 
   footer.appendChild(leftActions);
   footer.appendChild(rightActions);
@@ -4164,6 +4767,9 @@ function resetPagination() {
 }
 
 function getActiveUnitLabels() {
+  if (state.activeView === 'trash') {
+    return { unitSingular: 'binned item', unitPlural: 'binned items' };
+  }
   const mode = getActiveWorkspaceMode();
   const isVault = mode === 'zip-vault';
   const unitSingular = isVault
@@ -4245,6 +4851,7 @@ function renderAll() {
     dom.sectionsGrid.hidden = true;
     if (dom.paginationFooter) dom.paginationFooter.hidden = true;
     dom.resultsCountText.textContent = 'Not connected';
+    hideBinAlertBanners();
     return;
   }
 
@@ -4264,6 +4871,7 @@ function renderAll() {
 
   const mode = getActiveWorkspaceMode();
   const isVault = mode === 'zip-vault';
+  const isTrashView = state.activeView === 'trash';
   const filtered = getFilteredItems();
   const totalInView = getItemsForActiveView().length;
   const totalAll = getManifestTotalCount();
@@ -4288,6 +4896,23 @@ function renderAll() {
     dom.sectionsGrid.hidden = true;
     if (dom.paginationFooter) dom.paginationFooter.hidden = true;
     dom.emptyLibraryState.hidden = false;
+
+    if (isTrashView) {
+      if (totalInView === 0) {
+        dom.emptyStateTitle.textContent = 'Recycle Bin is empty';
+        dom.emptyStateDesc.textContent =
+          'Deleted sections, pages, and ZIP archives are kept safely here for 30 days before permanent deletion from GitHub.';
+        dom.emptyPrimaryActionBtn.hidden = true;
+        dom.emptyResetFiltersBtn.hidden = true;
+      } else {
+        dom.emptyStateTitle.textContent = 'No matching binned items';
+        dom.emptyStateDesc.textContent =
+          'Try adjusting your search query, category filter, or active tag.';
+        dom.emptyPrimaryActionBtn.hidden = true;
+        dom.emptyResetFiltersBtn.hidden = false;
+      }
+      return;
+    }
 
     if (totalAll === 0) {
       if (isVault) {
@@ -4381,7 +5006,7 @@ async function setActiveView(view) {
   closeMobileSidebar();
   renderAll();
 
-  if (hasRepoConfig() && !state.isLegacyManifest) {
+  if (hasRepoConfig() && (view === 'trash' || !state.isLegacyManifest)) {
     try {
       await ensureViewIndexesLoaded(view);
     } catch (err) {
@@ -4469,6 +5094,7 @@ function closeAllViewModals({ preserveScrollLock = false } = {}) {
 
   // Clear viewer item state
   state.viewingItemId = null;
+  state.viewingItemIsTrash = false;
   state.viewerLoadedCode = null;
   state.viewerArchiveNotes = '';
   state.isLoadingArchiveNotes = false;
@@ -4714,6 +5340,7 @@ async function handleConfirmCacheAction() {
       }
     } else if (action === 'wipe-all') {
       clearAllLocalStorageMetadataCache();
+      clearAllBinGraceStorage();
       clearSessionCaches({ includeIndexedDB: false });
       await idbClearAllImages();
 
@@ -4968,6 +5595,7 @@ async function handleClearSettings() {
 
   const targetCfg = sanitizeRepoConfig(targetWs);
   clearRepoBrowserCache(targetCfg);
+  clearBinGraceForRepo(targetCfg);
   await idbClearImagesForRepo(targetCfg);
 
   state.workspaces = state.workspaces.filter((ws) => ws.id !== targetId);
@@ -6024,7 +6652,8 @@ function updateTargetFolderPreview() {
       ? state.lastValidCategory
       : dom.sectionCategory.value;
   const titleVal = dom.sectionTitle.value.trim() || 'your-item';
-  const peerItems = state.itemsByType[state.formType] || [];
+  const activePeers = state.itemsByType[state.formType] || [];
+  const peerItems = [...activePeers, ...(state.trashItems || [])];
   const folderPath = buildUniqueFolderPath(state.formType, rawCat, titleVal, peerItems, editingId);
   dom.targetFolderPreview.textContent = `${folderPath}/`;
 }
@@ -7132,6 +7761,23 @@ async function handleSectionFormSubmit(event) {
 
     const nowIso = new Date().toISOString();
 
+    // Load trash items if needed so folder collision checks ALWAYS respect binned folders
+    let trashPeersForCollision = state.trashItems || [];
+    if (
+      !state.trashLoaded &&
+      ((latestManifestRes.manifest?.indexes?.trash?.count || 0) > 0 || latestManifestRes.isLegacy)
+    ) {
+      try {
+        const trashRes = await fetchTrashIndexFromGitHub(state.config);
+        trashPeersForCollision = trashRes.items;
+        state.trashItems = trashRes.items;
+        state.trashSha = trashRes.sha;
+        state.trashLoaded = true;
+      } catch {
+        // Proceed with in-memory trash items if trash index cannot be checked
+      }
+    }
+
     // =========================================================================
     // PATH A: Legacy single-file data.json (only for non-archive items)
     // =========================================================================
@@ -7150,7 +7796,7 @@ async function handleSectionFormSubmit(event) {
         newType,
         category,
         title,
-        legacyItems,
+        [...legacyItems, ...trashPeersForCollision],
         editingId || null
       );
 
@@ -7262,7 +7908,7 @@ async function handleSectionFormSubmit(event) {
       newType,
       category,
       title,
-      targetIndexRes.items,
+      [...targetIndexRes.items, ...trashPeersForCollision],
       editingId || null
     );
 
@@ -7738,9 +8384,10 @@ function setViewerFullscreen(enabled) {
 }
 
 function syncViewerLayoutMode() {
-  const item = findLoadedItemById(state.viewingItemId);
+  const item = findItemAnywhereById(state.viewingItemId);
   const isArchive = item?.type === 'archive';
   const isPreview = !isArchive && state.activeViewerTab === 'preview';
+  const isTrash = Boolean(state.viewingItemIsTrash || item?.isBinned);
 
   if (dom.viewerDialog) {
     dom.viewerDialog.classList.toggle('is-preview-mode', isPreview);
@@ -7767,6 +8414,14 @@ function syncViewerLayoutMode() {
   if (dom.viewerTabsPreviewInfo) {
     dom.viewerTabsPreviewInfo.hidden = !isPreview;
   }
+
+  // Read-only Recycle Bin controls inside Viewer Modal
+  if (dom.viewerTrashBadge) dom.viewerTrashBadge.hidden = !isTrash;
+  if (dom.viewerEditBtn) dom.viewerEditBtn.hidden = isTrash;
+  if (dom.viewerDeleteBtn) dom.viewerDeleteBtn.hidden = isTrash;
+  if (dom.viewerAddSnapshotBtn) dom.viewerAddSnapshotBtn.hidden = isTrash;
+  if (dom.viewerRestoreBtn) dom.viewerRestoreBtn.hidden = !isTrash;
+  if (dom.viewerPermDeleteBtn) dom.viewerPermDeleteBtn.hidden = !isTrash;
 }
 
 function startPreviewResize(event, handleEl) {
@@ -7996,7 +8651,7 @@ async function renderLivePreviewForItem(item, { forceReload = false } = {}) {
 }
 
 function switchViewerTab(tab) {
-  const item = findLoadedItemById(state.viewingItemId);
+  const item = findItemAnywhereById(state.viewingItemId);
   if (!item || !tab) return;
   state.viewerTabLockedByUser = true;
   state.activeViewerTab = tab;
@@ -8101,8 +8756,10 @@ async function copyArchiveNotes() {
   }
 }
 
-async function openViewerModal(itemId) {
-  const item = findLoadedItemById(itemId);
+async function openViewerModal(itemId, { fromTrash = false } = {}) {
+  const item = fromTrash
+    ? findTrashItemById(itemId) || findLoadedItemById(itemId)
+    : findItemAnywhereById(itemId);
   if (!item) return;
 
   cleanupLivePreview();
@@ -8110,6 +8767,7 @@ async function openViewerModal(itemId) {
   setPreviewViewport('desktop');
 
   state.viewingItemId = item.id;
+  state.viewingItemIsTrash = Boolean(fromTrash || item.isBinned);
   state.viewerTabLockedByUser = false;
   state.viewerHasPreviewImage = false;
   state.viewerLoadedCode = null;
@@ -8215,7 +8873,7 @@ async function openViewerModal(itemId) {
 
 function openImageLightbox() {
   if (!state.viewerHasPreviewImage || !state.viewerImageUrl || !dom.imageLightboxModal) return;
-  const item = findLoadedItemById(state.viewingItemId);
+  const item = findItemAnywhereById(state.viewingItemId);
   dom.lightboxTitle.textContent = item ? `${item.title} — Preview` : 'Preview Image';
   dom.lightboxMeta.textContent = state.viewerImageDimensions || '';
   dom.lightboxImage.alt = dom.viewerImage.alt || 'Full-size preview';
@@ -8367,7 +9025,10 @@ function renderViewerHeaderAndImage(item) {
   dom.viewerMeta.textContent = '';
   const dateNode = document.createElement('span');
   dateNode.className = 'tabular-nums';
-  dateNode.textContent = `Saved ${formatDate(item.createdAt)}`;
+  dateNode.textContent =
+    state.viewingItemIsTrash && item.deletedAt
+      ? `Deleted ${formatDate(item.deletedAt)}`
+      : `Saved ${formatDate(item.createdAt)}`;
   dom.viewerMeta.appendChild(dateNode);
 
   if (isArchive && item.version) {
@@ -8536,7 +9197,7 @@ async function copyTextToClipboard(text) {
 }
 
 async function copyViewerGitHubPath(triggerBtn) {
-  const item = findLoadedItemById(state.viewingItemId);
+  const item = findItemAnywhereById(state.viewingItemId);
   if (!item?.folderPath) return;
 
   const pathText = `${item.folderPath}/`;
@@ -8578,7 +9239,289 @@ async function copyCurrentViewerCode() {
 }
 
 /* ============================================================================
-   Delete Item Flow (Folder Cleanup -> Type Index -> Manifest -> Cache)
+   30-Day Recycle Bin: 2-Stage Notifications & 1-Hour Grace Period Auto-Purge
+   ============================================================================ */
+
+let binGraceCountdownInterval = null;
+
+function stopBinGraceCountdownTimer() {
+  if (binGraceCountdownInterval !== null) {
+    window.clearInterval(binGraceCountdownInterval);
+    binGraceCountdownInterval = null;
+  }
+}
+
+function formatGraceMMSS(ms) {
+  const totalSec = Math.max(0, Math.ceil(Number(ms || 0) / 1000));
+  const mins = Math.floor(totalSec / 60);
+  const secs = totalSec % 60;
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
+
+function formatGraceDurationText(ms) {
+  const totalSec = Math.max(0, Math.ceil(Number(ms || 0) / 1000));
+  const mins = Math.floor(totalSec / 60);
+  const secs = totalSec % 60;
+  return `${mins}m ${String(secs).padStart(2, '0')}s`;
+}
+
+function hideBinAlertBanners() {
+  if (dom.binWarningBanner) dom.binWarningBanner.hidden = true;
+  if (dom.binGraceBanner) dom.binGraceBanner.hidden = true;
+}
+
+function getExpiredTrashItems(nowMs = Date.now()) {
+  return (state.trashItems || []).filter((item) => {
+    const exp = new Date(item.expiresAt).getTime();
+    return Number.isFinite(exp) && nowMs >= exp;
+  });
+}
+
+function renderGraceBannerMessage(count, shortestRemainingMs, { overdueReadOnly = false } = {}) {
+  if (!dom.binGraceText) return;
+  dom.binGraceText.textContent = '';
+
+  const itemWord = count === 1 ? 'item' : 'items';
+
+  if (overdueReadOnly) {
+    dom.binGraceText.textContent = `${count} expired ${itemWord} in Recycle Bin passed the 1-hour grace window. Add a GitHub PAT in Workspaces to permanently delete or restore.`;
+    return;
+  }
+
+  dom.binGraceText.appendChild(
+    document.createTextNode(
+      `${count} expired ${itemWord} in Recycle Bin will be permanently deleted from GitHub in `
+    )
+  );
+  const chip = document.createElement('span');
+  chip.className = 'bin-grace-countdown-chip tabular-nums';
+  chip.id = 'binGraceCountdownChip';
+  chip.textContent = formatGraceMMSS(shortestRemainingMs);
+  dom.binGraceText.appendChild(chip);
+
+  const suffix = hasWriteConfig()
+    ? ' — Restore now if needed.'
+    : ' — Restore now if needed (add a PAT in Workspaces for auto-purge).';
+  dom.binGraceText.appendChild(document.createTextNode(suffix));
+}
+
+function tickBinGraceCountdown() {
+  if (!hasRepoConfig() || state.trashItems.length === 0) {
+    stopBinGraceCountdownTimer();
+    hideBinAlertBanners();
+    return;
+  }
+
+  const now = Date.now();
+  const graceMap = readBinGraceMap(state.config);
+  let shortestRemainingMs = Infinity;
+  let activeGraceCount = 0;
+  let hasDueItem = false;
+
+  for (const item of state.trashItems) {
+    const expMs = new Date(item.expiresAt).getTime();
+    if (!Number.isFinite(expMs) || now < expMs) continue;
+
+    const deadline = Number(graceMap[item.id]);
+    if (!Number.isFinite(deadline)) continue;
+
+    const rem = deadline - now;
+    if (rem <= 0) {
+      hasDueItem = true;
+    } else {
+      activeGraceCount += 1;
+      if (rem < shortestRemainingMs) {
+        shortestRemainingMs = rem;
+      }
+    }
+  }
+
+  // Update live countdown chip in top banner without rebuilding DOM
+  const chipEl = document.getElementById('binGraceCountdownChip');
+  if (chipEl && activeGraceCount > 0 && Number.isFinite(shortestRemainingMs)) {
+    chipEl.textContent = formatGraceMMSS(shortestRemainingMs);
+  }
+
+  // Update any visible pulsing red card pills in the Recycle Bin view
+  document.querySelectorAll('[data-bin-grace-id]').forEach((el) => {
+    const id = el.getAttribute('data-bin-grace-id');
+    const deadline = id ? Number(graceMap[id]) : NaN;
+    if (Number.isFinite(deadline)) {
+      const rem = deadline - now;
+      el.textContent =
+        rem > 0 ? `Auto-deleting in ${formatGraceDurationText(rem)}` : 'Auto-deleting now...';
+    }
+  });
+
+  if (hasDueItem || activeGraceCount === 0) {
+    evaluateRecycleBinNotificationsAndGrace();
+  }
+}
+
+function startBinGraceCountdownTimer() {
+  if (binGraceCountdownInterval !== null) return;
+  binGraceCountdownInterval = window.setInterval(tickBinGraceCountdown, 1000);
+}
+
+/**
+ * Evaluates all items in state.trashItems against Date.now():
+ * - Stage A: <= 3 days left (not expired) -> Amber early warning banner + 1 toast/session
+ * - Stage B: Expired -> Guaranteed 1-hour grace window persisted in localStorage.
+ *   Never deletes immediately on page open; auto-purges only after 1 hour elapses with write PAT.
+ */
+function evaluateRecycleBinNotificationsAndGrace() {
+  if (!hasRepoConfig()) {
+    stopBinGraceCountdownTimer();
+    hideBinAlertBanners();
+    return;
+  }
+
+  const items = state.trashItems || [];
+  const graceMap = readBinGraceMap(state.config);
+  const validIds = new Set(items.map((it) => it.id));
+  let graceMapDirty = false;
+
+  // Prune stale IDs that were restored or already deleted
+  Object.keys(graceMap).forEach((id) => {
+    if (!validIds.has(id)) {
+      delete graceMap[id];
+      graceMapDirty = true;
+    }
+  });
+
+  if (items.length === 0) {
+    if (graceMapDirty) writeBinGraceMap(graceMap, state.config);
+    stopBinGraceCountdownTimer();
+    hideBinAlertBanners();
+    return;
+  }
+
+  const now = Date.now();
+  const earlyWarningItems = [];
+  const inGraceItems = [];
+  const dueForAutoPurgeItems = [];
+
+  items.forEach((item) => {
+    const expMs = new Date(item.expiresAt).getTime();
+    if (!Number.isFinite(expMs)) return;
+
+    if (now >= expMs) {
+      let graceDeadline = Number(graceMap[item.id]);
+      if (!Number.isFinite(graceDeadline) || graceDeadline <= 0) {
+        // First time seen expired -> start guaranteed 1-hour safety grace window
+        graceDeadline = now + TRASH_GRACE_MS;
+        graceMap[item.id] = graceDeadline;
+        graceMapDirty = true;
+      }
+
+      if (now >= graceDeadline) {
+        dueForAutoPurgeItems.push(item);
+      } else {
+        inGraceItems.push({ item, remainingMs: graceDeadline - now });
+      }
+    } else if (expMs - now <= TRASH_EARLY_WARN_MS) {
+      earlyWarningItems.push(item);
+    }
+  });
+
+  if (graceMapDirty) {
+    writeBinGraceMap(graceMap, state.config);
+  }
+
+  // Stage A — 3-Day Early Warning Banner
+  if (dom.binWarningBanner && dom.binWarningText) {
+    if (earlyWarningItems.length > 0 && !state.binWarningDismissed) {
+      const count = earlyWarningItems.length;
+      const msg = `Warning: ${count} ${
+        count === 1 ? 'item' : 'items'
+      } in your Recycle Bin ${count === 1 ? 'has' : 'have'} 3 days or less left before expiring.`;
+      dom.binWarningText.textContent = msg;
+      dom.binWarningBanner.hidden = false;
+
+      const ns = getCacheNamespace(state.config);
+      if (!state.binEarlyWarnToastedNamespaces.has(ns)) {
+        state.binEarlyWarnToastedNamespaces.add(ns);
+        showToast('Recycle Bin expiring soon', msg, 'warning', 5200);
+      }
+    } else {
+      dom.binWarningBanner.hidden = true;
+    }
+  }
+
+  // Stage B — 1-Hour Grace Period Banner & Countdown Timer
+  if (dom.binGraceBanner) {
+    if (inGraceItems.length > 0) {
+      const shortestRemainingMs = Math.min(...inGraceItems.map((entry) => entry.remainingMs));
+      const totalExpiredVisible =
+        inGraceItems.length + (!hasWriteConfig() ? dueForAutoPurgeItems.length : 0);
+      renderGraceBannerMessage(totalExpiredVisible, shortestRemainingMs);
+      dom.binGraceBanner.hidden = false;
+      if (dom.binGracePurgeNowBtn) {
+        dom.binGracePurgeNowBtn.disabled = state.isSaving || state.isAutoPurgingBin;
+      }
+      startBinGraceCountdownTimer();
+    } else if (dueForAutoPurgeItems.length > 0 && !hasWriteConfig()) {
+      renderGraceBannerMessage(dueForAutoPurgeItems.length, 0, { overdueReadOnly: true });
+      dom.binGraceBanner.hidden = false;
+      stopBinGraceCountdownTimer();
+    } else {
+      dom.binGraceBanner.hidden = true;
+      stopBinGraceCountdownTimer();
+    }
+  }
+
+  // Automatic Permanent Deletion ONLY after the 1-hour grace window has elapsed AND PAT is present
+  if (
+    dueForAutoPurgeItems.length > 0 &&
+    hasWriteConfig() &&
+    !state.isAutoPurgingBin &&
+    !state.isSaving &&
+    now >= (state.binAutoPurgeBackoffUntil || 0)
+  ) {
+    runAutoPurgeExpiredItems(dueForAutoPurgeItems.map((it) => it.id));
+  }
+}
+
+async function runAutoPurgeExpiredItems(targetIds) {
+  if (!Array.isArray(targetIds) || targetIds.length === 0) return;
+  if (state.isAutoPurgingBin || state.isSaving || !hasWriteConfig()) return;
+
+  const targetNamespace = getCacheNamespace(state.config);
+  state.isAutoPurgingBin = true;
+  renderSidebarNavCounts();
+
+  try {
+    const purgedCount = await permanentlyDeleteTrashItems(targetIds, {
+      commitPrefix: 'Auto-purge expired Recycle Bin item',
+      expectedNamespace: targetNamespace,
+      silentProgress: true,
+    });
+    if (purgedCount > 0 && getCacheNamespace(state.config) === targetNamespace) {
+      showToast(
+        'Expired items auto-purged',
+        `Auto-purged ${purgedCount} expired ${
+          purgedCount === 1 ? 'item' : 'items'
+        } from GitHub after the 1-hour grace period.`,
+        'info',
+        5500
+      );
+    }
+  } catch (err) {
+    state.binAutoPurgeBackoffUntil = Date.now() + 60 * 1000;
+    if (getCacheNamespace(state.config) === targetNamespace) {
+      showToast('Auto-purge deferred', err.message, 'warning', 5500);
+    }
+  } finally {
+    state.isAutoPurgingBin = false;
+    if (getCacheNamespace(state.config) === targetNamespace) {
+      evaluateRecycleBinNotificationsAndGrace();
+      renderAll();
+    }
+  }
+}
+
+/* ============================================================================
+   Soft Delete (Move to Recycle Bin), Restore & Permanent Deletion Flows
    ============================================================================ */
 
 function openDeleteModal(itemId) {
@@ -8588,21 +9531,31 @@ function openDeleteModal(itemId) {
   if (!item) return;
 
   state.pendingDeleteId = item.id;
-  dom.deleteSectionName.textContent = item.title;
+  dom.deleteSectionName.textContent = `"${item.title}"`;
   dom.deleteFolderPath.textContent = item.folderPath
     ? `${item.folderPath}/`
     : 'data.json (legacy entry)';
   openModal(dom.deleteModal);
 }
 
+/**
+ * Fast Soft Delete: moves item metadata from its source type index into trash/index.json
+ * with deletedAt + expiresAt (+30 days) WITHOUT deleting or moving files on GitHub.
+ */
 async function handleConfirmDelete() {
   if (!state.pendingDeleteId || state.isSaving) return;
   if (!ensureWriteAccessOrPrompt()) return;
 
   const targetId = state.pendingDeleteId;
   const targetItem = findLoadedItemById(targetId);
-  const title = targetItem ? targetItem.title : 'item';
-  const type = targetItem ? targetItem.type : 'section';
+  if (!targetItem) {
+    closeModal(dom.deleteModal);
+    state.pendingDeleteId = null;
+    return;
+  }
+
+  const title = targetItem.title || 'item';
+  const type = normalizeTypeKey(targetItem.type);
 
   const spinner = dom.confirmDeleteBtn.querySelector('.btn-spinner');
   const label = dom.confirmDeleteBtn.querySelector('.btn-label');
@@ -8613,39 +9566,46 @@ async function handleConfirmDelete() {
   setSyncIndicator(true);
 
   try {
-    // Step 1: Delete every file inside the item's GitHub folder
-    if (targetItem?.folderPath) {
-      if (label) label.textContent = 'Deleting Files...';
-      await deleteGitHubFolderContents(
-        targetItem.folderPath,
-        `Delete ${type}: ${title}`,
-        state.config
-      );
-      if (targetItem.files?.image) {
-        invalidateImageCachePath(`${targetItem.folderPath}/${targetItem.files.image}`);
-      }
-    } else if (targetItem?.legacyImagePath) {
-      if (label) label.textContent = 'Deleting Image...';
-      await deleteGitHubFile(
-        targetItem.legacyImagePath,
-        `Delete legacy image for ${title}`,
-        null,
-        state.config
-      );
-      invalidateImageCachePath(targetItem.legacyImagePath);
-    }
-
-    // Step 2: Update type index & manifest (or legacy data.json if not migrated yet)
     const nowIso = new Date().toISOString();
-    const latestManifestRes = await fetchManifestFromGitHub(state.config);
+    const expiresAtIso = new Date(Date.now() + TRASH_RETENTION_MS).toISOString();
+
+    if (label) label.textContent = 'Reading repository...';
+    const [latestManifestRes, latestTrashRes] = await Promise.all([
+      fetchManifestFromGitHub(state.config),
+      fetchTrashIndexFromGitHub(state.config),
+    ]);
+
+    let itemToTrash = targetItem;
 
     if (latestManifestRes.isLegacy && latestManifestRes.legacyItemsByType) {
-      if (label) label.textContent = 'Updating data.json...';
-      const remaining = [
+      const allLegacy = [
         ...(latestManifestRes.legacyItemsByType.section || []),
         ...(latestManifestRes.legacyItemsByType.page || []),
-      ].filter((it) => it.id !== targetId);
+      ];
+      const freshMatch = allLegacy.find((it) => it.id === targetId);
+      if (freshMatch) itemToTrash = freshMatch;
 
+      const trashedEntry = normalizeTrashItem({
+        ...serializeItemForIndex(itemToTrash),
+        originalType: type,
+        deletedAt: nowIso,
+        expiresAt: expiresAtIso,
+      });
+      const updatedTrashItems = [
+        trashedEntry,
+        ...latestTrashRes.items.filter((it) => it.id !== targetId),
+      ];
+
+      if (label) label.textContent = 'Updating Recycle Bin...';
+      const newTrashSha = await commitTrashIndexToGitHub(
+        updatedTrashItems,
+        latestTrashRes.sha,
+        `Move ${type} to Recycle Bin: ${title}`,
+        state.config
+      );
+
+      if (label) label.textContent = 'Updating data.json...';
+      const remaining = allLegacy.filter((it) => it.id !== targetId);
       const legacyPayload = {
         version: 2,
         customCategories: latestManifestRes.manifest.customCategories,
@@ -8655,7 +9615,7 @@ async function handleConfirmDelete() {
       const newSha = await putGitHubBase64File(
         MANIFEST_FILE_PATH,
         encodeBase64UTF8(`${JSON.stringify(legacyPayload, null, 2)}\n`),
-        `Delete ${type}: ${title}`,
+        `Move ${type} to Recycle Bin: ${title}`,
         freshMeta?.sha || latestManifestRes.sha,
         state.config
       );
@@ -8671,17 +9631,50 @@ async function handleConfirmDelete() {
         state.indexSyncedTimestamps[k] = nowIso;
         writeCachedTypeIndex(k, byType[k], nowIso, state.config);
       });
+      state.manifest.indexes.trash = {
+        path: TRASH_INDEX_PATH,
+        count: updatedTrashItems.length,
+        updatedAt: nowIso,
+      };
+      state.trashItems = updatedTrashItems;
+      state.trashSha = newTrashSha;
+      state.trashLoaded = true;
+      state.trashSyncedTimestamp = nowIso;
+      writeCachedTrashIndex(updatedTrashItems, nowIso, state.config);
       writeCachedManifest(state.manifest, true, state.config);
     } else {
       if (label) label.textContent = `Updating ${INDEX_TYPES[type].indexPath}...`;
       const typeIndexRes = await fetchTypeIndexFromGitHub(type, state.config);
-      const updatedTypeItems = typeIndexRes.items.filter((it) => it.id !== targetId);
+      const freshMatch = typeIndexRes.items.find((it) => it.id === targetId);
+      if (freshMatch) itemToTrash = freshMatch;
 
+      const updatedTypeItems = typeIndexRes.items.filter((it) => it.id !== targetId);
+      const trashedEntry = normalizeTrashItem({
+        ...serializeItemForIndex(itemToTrash),
+        originalType: type,
+        deletedAt: nowIso,
+        expiresAt: expiresAtIso,
+      });
+      const updatedTrashItems = [
+        trashedEntry,
+        ...latestTrashRes.items.filter((it) => it.id !== targetId),
+      ];
+
+      // Write trash/index.json FIRST so metadata is never lost if a subsequent request fails
+      if (label) label.textContent = 'Moving to Recycle Bin...';
+      const newTrashSha = await commitTrashIndexToGitHub(
+        updatedTrashItems,
+        latestTrashRes.sha,
+        `Move ${type} to Recycle Bin: ${title}`,
+        state.config
+      );
+
+      if (label) label.textContent = `Updating ${INDEX_TYPES[type].indexPath}...`;
       const newIdxSha = await commitTypeIndexToGitHub(
         type,
         updatedTypeItems,
         typeIndexRes.sha,
-        `Delete ${type}: ${title}`,
+        `Move ${type} to Recycle Bin: ${title}`,
         state.config
       );
 
@@ -8693,12 +9686,17 @@ async function handleConfirmDelete() {
         count: updatedTypeItems.length,
         updatedAt: nowIso,
       };
+      nextManifest.indexes.trash = {
+        path: TRASH_INDEX_PATH,
+        count: updatedTrashItems.length,
+        updatedAt: nowIso,
+      };
 
       const freshManifestMeta = await fetchGitHubFileRaw(MANIFEST_FILE_PATH, state.config);
       const newManifestSha = await commitManifestToGitHub(
         nextManifest,
         freshManifestMeta?.sha || latestManifestRes.sha,
-        `Delete ${type}: ${title}`,
+        `Move ${type} to Recycle Bin: ${title}`,
         state.config
       );
 
@@ -8706,38 +9704,437 @@ async function handleConfirmDelete() {
       state.indexShas[type] = newIdxSha;
       state.loadedTypes.add(type);
       state.indexSyncedTimestamps[type] = nowIso;
+      state.trashItems = updatedTrashItems;
+      state.trashSha = newTrashSha;
+      state.trashLoaded = true;
+      state.trashSyncedTimestamp = nowIso;
       state.manifest = nextManifest;
       state.manifestSha = newManifestSha;
+
       writeCachedTypeIndex(type, updatedTypeItems, nowIso, state.config);
+      writeCachedTrashIndex(updatedTrashItems, nowIso, state.config);
       writeCachedManifest(nextManifest, false, state.config);
     }
 
     state.syncStatus = 'synced';
     state.pendingDeleteId = null;
-    if (targetItem) {
-      state.codeCache.delete(getItemCacheKey(targetItem));
-    }
 
     closeModal(dom.deleteModal);
     if (state.viewingItemId === targetId || (dom.viewerModal && !dom.viewerModal.hidden)) {
       closeAllViewModals();
     }
 
+    evaluateRecycleBinNotificationsAndGrace();
     renderAll();
-    refreshRepoSize({ cfg: state.config });
     showToast(
-      'Item deleted',
-      `Removed "${title}" and cleaned up its GitHub folder.`,
+      'Moved to Recycle Bin',
+      `"${title}" will be kept in the Recycle Bin for 30 days. You can restore it anytime.`,
       'success'
     );
   } catch (err) {
-    showToast('Delete failed', err.message, 'error', 6000);
+    showToast('Move to Recycle Bin failed', err.message, 'error', 6000);
   } finally {
     state.isSaving = false;
     dom.confirmDeleteBtn.disabled = false;
     if (spinner) spinner.hidden = true;
-    if (label) label.textContent = 'Delete from GitHub';
+    if (label) label.textContent = 'Move to Recycle Bin';
     setSyncIndicator(false);
+  }
+}
+
+/**
+ * Restores a binned item from trash/index.json back to its originalType index.
+ */
+async function handleRestoreTrashItem(itemId) {
+  if (!itemId || state.isSaving || state.isAutoPurgingBin) return;
+  if (!ensureWriteAccessOrPrompt()) return;
+
+  const binnedItem = findTrashItemById(itemId);
+  if (!binnedItem) return;
+
+  const title = binnedItem.title || 'item';
+  const targetType = normalizeTypeKey(binnedItem.originalType || binnedItem.type);
+
+  state.isSaving = true;
+  setSyncIndicator(true);
+  renderAll();
+
+  try {
+    const nowIso = new Date().toISOString();
+    const [latestManifestRes, latestTrashRes] = await Promise.all([
+      fetchManifestFromGitHub(state.config),
+      fetchTrashIndexFromGitHub(state.config),
+    ]);
+
+    const freshTrashItem = latestTrashRes.items.find((it) => it.id === itemId) || binnedItem;
+    const restoredItem = normalizeItem({
+      ...serializeItemForIndex(freshTrashItem),
+      type: targetType,
+    });
+    const remainingTrash = latestTrashRes.items.filter((it) => it.id !== itemId);
+
+    if (latestManifestRes.isLegacy && latestManifestRes.legacyItemsByType) {
+      const legacyItems = [
+        ...(latestManifestRes.legacyItemsByType.section || []),
+        ...(latestManifestRes.legacyItemsByType.page || []),
+      ].filter((it) => it.id !== itemId);
+      legacyItems.unshift(restoredItem);
+
+      const freshMeta = await fetchGitHubFileRaw(MANIFEST_FILE_PATH, state.config);
+      const legacyPayload = {
+        version: 2,
+        customCategories: latestManifestRes.manifest.customCategories,
+        items: legacyItems.map(serializeItemForIndex),
+      };
+      const newSha = await putGitHubBase64File(
+        MANIFEST_FILE_PATH,
+        encodeBase64UTF8(`${JSON.stringify(legacyPayload, null, 2)}\n`),
+        `Restore ${targetType} from Recycle Bin: ${title}`,
+        freshMeta?.sha || latestManifestRes.sha,
+        state.config
+      );
+
+      const newTrashSha = await commitTrashIndexToGitHub(
+        remainingTrash,
+        latestTrashRes.sha,
+        `Restore ${targetType} from Recycle Bin: ${title}`,
+        state.config
+      );
+
+      const byType = createEmptyTypeMap(() => []);
+      legacyItems.forEach((it) => byType[it.type].push(it));
+      state.itemsByType = byType;
+      state.manifestSha = newSha;
+      state.manifest.updatedAt = nowIso;
+      INDEX_TYPE_KEYS.forEach((k) => {
+        state.manifest.indexes[k].count = byType[k].length;
+        state.manifest.indexes[k].updatedAt = nowIso;
+        state.loadedTypes.add(k);
+        state.indexSyncedTimestamps[k] = nowIso;
+        writeCachedTypeIndex(k, byType[k], nowIso, state.config);
+      });
+      state.manifest.indexes.trash = {
+        path: TRASH_INDEX_PATH,
+        count: remainingTrash.length,
+        updatedAt: nowIso,
+      };
+      state.trashItems = remainingTrash;
+      state.trashSha = newTrashSha;
+      state.trashLoaded = true;
+      state.trashSyncedTimestamp = nowIso;
+      writeCachedTrashIndex(remainingTrash, nowIso, state.config);
+      writeCachedManifest(state.manifest, true, state.config);
+    } else {
+      const targetIndexRes = await fetchTypeIndexFromGitHub(targetType, state.config);
+      const updatedTargetItems = [
+        restoredItem,
+        ...targetIndexRes.items.filter((it) => it.id !== itemId),
+      ];
+
+      // Restore into target index FIRST, then remove from trash/index.json
+      const newTargetSha = await commitTypeIndexToGitHub(
+        targetType,
+        updatedTargetItems,
+        targetIndexRes.sha,
+        `Restore ${targetType} from Recycle Bin: ${title}`,
+        state.config
+      );
+
+      const newTrashSha = await commitTrashIndexToGitHub(
+        remainingTrash,
+        latestTrashRes.sha,
+        `Restore ${targetType} from Recycle Bin: ${title}`,
+        state.config
+      );
+
+      const nextManifest = normalizeManifestObject(latestManifestRes.manifest);
+      nextManifest.updatedAt = nowIso;
+      nextManifest.indexes[targetType] = {
+        path: INDEX_TYPES[targetType].indexPath,
+        count: updatedTargetItems.length,
+        updatedAt: nowIso,
+      };
+      nextManifest.indexes.trash = {
+        path: TRASH_INDEX_PATH,
+        count: remainingTrash.length,
+        updatedAt: nowIso,
+      };
+
+      const freshManifestMeta = await fetchGitHubFileRaw(MANIFEST_FILE_PATH, state.config);
+      const newManifestSha = await commitManifestToGitHub(
+        nextManifest,
+        freshManifestMeta?.sha || latestManifestRes.sha,
+        `Restore ${targetType} from Recycle Bin: ${title}`,
+        state.config
+      );
+
+      state.itemsByType[targetType] = updatedTargetItems;
+      state.indexShas[targetType] = newTargetSha;
+      state.loadedTypes.add(targetType);
+      state.indexSyncedTimestamps[targetType] = nowIso;
+      state.trashItems = remainingTrash;
+      state.trashSha = newTrashSha;
+      state.trashLoaded = true;
+      state.trashSyncedTimestamp = nowIso;
+      state.manifest = nextManifest;
+      state.manifestSha = newManifestSha;
+
+      writeCachedTypeIndex(targetType, updatedTargetItems, nowIso, state.config);
+      writeCachedTrashIndex(remainingTrash, nowIso, state.config);
+      writeCachedManifest(nextManifest, false, state.config);
+    }
+
+    // Cancel any active 1-hour grace timer for this item
+    clearBinGraceForItems([itemId], state.config);
+    state.syncStatus = 'synced';
+
+    if (state.viewingItemId === itemId) {
+      closeAllViewModals();
+    }
+
+    evaluateRecycleBinNotificationsAndGrace();
+    renderAll();
+    showToast(
+      'Item restored',
+      `"${title}" has been restored to ${INDEX_TYPES[targetType].pluralLabel}.`,
+      'success'
+    );
+  } catch (err) {
+    showToast('Restore failed', err.message, 'error', 6000);
+  } finally {
+    state.isSaving = false;
+    setSyncIndicator(false);
+    renderAll();
+  }
+}
+
+/**
+ * Shared atomic permanent deletion routine used by:
+ * - Single Delete Permanently
+ * - Empty Recycle Bin
+ * - Delete Expired Now
+ * - 1-Hour Grace Period Auto-Purge Engine
+ */
+async function permanentlyDeleteTrashItems(
+  targetIds,
+  { commitPrefix = 'Permanently delete', onProgress = null, expectedNamespace = null } = {}
+) {
+  const idSet = new Set(targetIds || []);
+  if (idSet.size === 0) return 0;
+
+  const cfg = state.config;
+  const ns = expectedNamespace || getCacheNamespace(cfg);
+
+  const [latestManifestRes, latestTrashRes] = await Promise.all([
+    fetchManifestFromGitHub(cfg),
+    fetchTrashIndexFromGitHub(cfg),
+  ]);
+  if (getCacheNamespace(state.config) !== ns) return 0;
+
+  const itemsToDelete = latestTrashRes.items.filter((it) => idSet.has(it.id));
+  if (itemsToDelete.length === 0) {
+    clearBinGraceForItems(Array.from(idSet), cfg);
+    state.trashItems = latestTrashRes.items;
+    state.trashSha = latestTrashRes.sha;
+    state.trashLoaded = true;
+    return 0;
+  }
+
+  for (let i = 0; i < itemsToDelete.length; i += 1) {
+    if (getCacheNamespace(state.config) !== ns) return 0;
+    const item = itemsToDelete[i];
+    if (typeof onProgress === 'function') {
+      onProgress(
+        itemsToDelete.length === 1
+          ? 'Deleting files from GitHub...'
+          : `Deleting files (${i + 1}/${itemsToDelete.length})...`
+      );
+    }
+    await deleteItemFilesFromGitHub(item, `${commitPrefix}: ${item.title}`, cfg);
+  }
+
+  if (getCacheNamespace(state.config) !== ns) return 0;
+
+  const remainingTrash = latestTrashRes.items.filter((it) => !idSet.has(it.id));
+  const nowIso = new Date().toISOString();
+
+  if (typeof onProgress === 'function') {
+    onProgress('Updating Recycle Bin index...');
+  }
+  const newTrashSha = await commitTrashIndexToGitHub(
+    remainingTrash,
+    latestTrashRes.sha,
+    `${commitPrefix} (${itemsToDelete.length} ${itemsToDelete.length === 1 ? 'item' : 'items'})`,
+    cfg
+  );
+
+  if (!latestManifestRes.isLegacy) {
+    if (typeof onProgress === 'function') {
+      onProgress('Updating data.json...');
+    }
+    const nextManifest = normalizeManifestObject(latestManifestRes.manifest);
+    nextManifest.updatedAt = nowIso;
+    nextManifest.indexes.trash = {
+      path: TRASH_INDEX_PATH,
+      count: remainingTrash.length,
+      updatedAt: nowIso,
+    };
+    const freshManifestMeta = await fetchGitHubFileRaw(MANIFEST_FILE_PATH, cfg);
+    const newManifestSha = await commitManifestToGitHub(
+      nextManifest,
+      freshManifestMeta?.sha || latestManifestRes.sha,
+      `${commitPrefix} (${itemsToDelete.length} ${itemsToDelete.length === 1 ? 'item' : 'items'})`,
+      cfg
+    );
+    state.manifest = nextManifest;
+    state.manifestSha = newManifestSha;
+    writeCachedManifest(nextManifest, false, cfg);
+  } else {
+    state.manifest.indexes.trash = {
+      path: TRASH_INDEX_PATH,
+      count: remainingTrash.length,
+      updatedAt: nowIso,
+    };
+    writeCachedManifest(state.manifest, true, cfg);
+  }
+
+  state.trashItems = remainingTrash;
+  state.trashSha = newTrashSha;
+  state.trashLoaded = true;
+  state.trashSyncedTimestamp = nowIso;
+  writeCachedTrashIndex(remainingTrash, nowIso, cfg);
+  clearBinGraceForItems(
+    itemsToDelete.map((it) => it.id),
+    cfg
+  );
+
+  if (state.viewingItemId && idSet.has(state.viewingItemId)) {
+    closeAllViewModals();
+  }
+
+  refreshRepoSize({ cfg });
+  return itemsToDelete.length;
+}
+
+function openPermanentDeleteModal(action) {
+  if (!action || state.isSaving || state.isAutoPurgingBin) return;
+  if (!ensureWriteAccessOrPrompt()) return;
+
+  if (action.mode === 'single') {
+    const item = findTrashItemById(action.itemId);
+    if (!item) return;
+    state.pendingPermanentAction = { mode: 'single', itemId: item.id };
+    dom.permanentDeleteTitle.textContent = 'Permanently Delete Item';
+    dom.permanentDeleteMessage.textContent = `Permanently delete "${item.title}" from GitHub? This cannot be undone.`;
+    if (dom.permanentDeleteSub) {
+      dom.permanentDeleteSub.textContent = item.folderPath
+        ? `All files inside ${item.folderPath}/ will be erased immediately.`
+        : 'This entry will be permanently erased from the Recycle Bin.';
+      dom.permanentDeleteSub.hidden = false;
+    }
+    dom.confirmPermanentDeleteLabel.textContent = 'Delete Permanently';
+  } else if (action.mode === 'empty-all') {
+    const count = state.trashItems.length;
+    if (count === 0) return;
+    state.pendingPermanentAction = { mode: 'empty-all' };
+    dom.permanentDeleteTitle.textContent = 'Empty Recycle Bin';
+    dom.permanentDeleteMessage.textContent = `Permanently delete all ${count} ${
+      count === 1 ? 'item' : 'items'
+    } in the Recycle Bin from GitHub? This cannot be undone.`;
+    if (dom.permanentDeleteSub) {
+      dom.permanentDeleteSub.textContent =
+        'All files and folders belonging to every binned item will be permanently removed from your repository.';
+      dom.permanentDeleteSub.hidden = false;
+    }
+    dom.confirmPermanentDeleteLabel.textContent = 'Empty Recycle Bin';
+  } else if (action.mode === 'purge-expired') {
+    const expired = getExpiredTrashItems();
+    if (expired.length === 0) return;
+    state.pendingPermanentAction = { mode: 'purge-expired' };
+    dom.permanentDeleteTitle.textContent = 'Delete Expired Items Now';
+    dom.permanentDeleteMessage.textContent = `Permanently delete ${expired.length} expired ${
+      expired.length === 1 ? 'item' : 'items'
+    } from GitHub immediately instead of waiting for the 1-hour grace window? This cannot be undone.`;
+    if (dom.permanentDeleteSub) {
+      dom.permanentDeleteSub.textContent =
+        'Unexpired Recycle Bin items will remain untouched.';
+      dom.permanentDeleteSub.hidden = false;
+    }
+    dom.confirmPermanentDeleteLabel.textContent = 'Delete Expired Now';
+  } else {
+    return;
+  }
+
+  openModal(dom.permanentDeleteModal);
+}
+
+async function handleConfirmPermanentDelete() {
+  const action = state.pendingPermanentAction;
+  if (!action || state.isSaving || state.isAutoPurgingBin) return;
+  if (!ensureWriteAccessOrPrompt()) return;
+
+  let targetIds = [];
+  let commitPrefix = 'Permanently delete item';
+  let successTitle = 'Permanently deleted';
+
+  if (action.mode === 'single') {
+    targetIds = action.itemId ? [action.itemId] : [];
+  } else if (action.mode === 'empty-all') {
+    targetIds = state.trashItems.map((it) => it.id);
+    commitPrefix = 'Empty Recycle Bin';
+    successTitle = 'Recycle Bin emptied';
+  } else if (action.mode === 'purge-expired') {
+    targetIds = getExpiredTrashItems().map((it) => it.id);
+    commitPrefix = 'Purge expired Recycle Bin item';
+    successTitle = 'Expired items deleted';
+  }
+
+  if (targetIds.length === 0) {
+    closeModal(dom.permanentDeleteModal);
+    state.pendingPermanentAction = null;
+    return;
+  }
+
+  const spinner = dom.confirmPermanentDeleteBtn?.querySelector('.btn-spinner');
+  state.isSaving = true;
+  if (dom.confirmPermanentDeleteBtn) dom.confirmPermanentDeleteBtn.disabled = true;
+  if (spinner) spinner.hidden = false;
+  setSyncIndicator(true);
+
+  try {
+    const deletedCount = await permanentlyDeleteTrashItems(targetIds, {
+      commitPrefix,
+      onProgress: (text) => {
+        if (dom.confirmPermanentDeleteLabel) {
+          dom.confirmPermanentDeleteLabel.textContent = text;
+        }
+      },
+    });
+
+    state.syncStatus = 'synced';
+    state.pendingPermanentAction = null;
+    closeModal(dom.permanentDeleteModal);
+    evaluateRecycleBinNotificationsAndGrace();
+    renderAll();
+
+    showToast(
+      successTitle,
+      `Permanently deleted ${deletedCount} ${
+        deletedCount === 1 ? 'item' : 'items'
+      } and cleaned up GitHub files.`,
+      'success'
+    );
+  } catch (err) {
+    showToast('Permanent delete failed', err.message, 'error', 6000);
+  } finally {
+    state.isSaving = false;
+    if (dom.confirmPermanentDeleteBtn) dom.confirmPermanentDeleteBtn.disabled = false;
+    if (spinner) spinner.hidden = true;
+    if (dom.confirmPermanentDeleteLabel) {
+      dom.confirmPermanentDeleteLabel.textContent = 'Delete Permanently';
+    }
+    setSyncIndicator(false);
+    renderAll();
   }
 }
 
@@ -8805,6 +10202,33 @@ function bindEvents() {
   dom.navPagesBtn.addEventListener('click', () => setActiveView('page'));
   if (dom.navArchivesBtn) {
     dom.navArchivesBtn.addEventListener('click', () => setActiveView('archive'));
+  }
+  if (dom.navTrashBtn) {
+    dom.navTrashBtn.addEventListener('click', () => setActiveView('trash'));
+  }
+
+  // Recycle Bin Stage A & Stage B Alert Banner Controls + Empty Bin Button
+  if (dom.binWarningReviewBtn) {
+    dom.binWarningReviewBtn.addEventListener('click', () => setActiveView('trash'));
+  }
+  if (dom.binWarningDismissBtn) {
+    dom.binWarningDismissBtn.addEventListener('click', () => {
+      state.binWarningDismissed = true;
+      if (dom.binWarningBanner) dom.binWarningBanner.hidden = true;
+    });
+  }
+  if (dom.binGraceReviewBtn) {
+    dom.binGraceReviewBtn.addEventListener('click', () => setActiveView('trash'));
+  }
+  if (dom.binGracePurgeNowBtn) {
+    dom.binGracePurgeNowBtn.addEventListener('click', () =>
+      openPermanentDeleteModal({ mode: 'purge-expired' })
+    );
+  }
+  if (dom.emptyTrashBtn) {
+    dom.emptyTrashBtn.addEventListener('click', () =>
+      openPermanentDeleteModal({ mode: 'empty-all' })
+    );
   }
 
   // Primary Action Triggers
@@ -9096,7 +10520,7 @@ function bindEvents() {
   }
 
   dom.previewReloadBtn.addEventListener('click', () => {
-    const item = findLoadedItemById(state.viewingItemId);
+    const item = findItemAnywhereById(state.viewingItemId);
     if (!item) return;
     renderLivePreviewForItem(item, { forceReload: true });
   });
@@ -9118,7 +10542,7 @@ function bindEvents() {
 
   if (dom.archiveDetailDownloadBtn) {
     dom.archiveDetailDownloadBtn.addEventListener('click', () => {
-      const item = findLoadedItemById(state.viewingItemId);
+      const item = findItemAnywhereById(state.viewingItemId);
       if (item && item.type === 'archive') {
         triggerArchiveDownload(item, dom.archiveDetailDownloadBtn);
       }
@@ -9147,17 +10571,33 @@ function bindEvents() {
 
   dom.viewerEditBtn.addEventListener('click', () => {
     const itemId = state.viewingItemId;
-    if (itemId) {
+    if (itemId && !state.viewingItemIsTrash) {
       closeAllViewModals({ preserveScrollLock: true });
       openEditItemModal(itemId);
     }
   });
 
   dom.viewerDeleteBtn.addEventListener('click', () => {
-    if (state.viewingItemId) {
+    if (state.viewingItemId && !state.viewingItemIsTrash) {
       openDeleteModal(state.viewingItemId);
     }
   });
+
+  if (dom.viewerRestoreBtn) {
+    dom.viewerRestoreBtn.addEventListener('click', () => {
+      if (state.viewingItemId && state.viewingItemIsTrash) {
+        handleRestoreTrashItem(state.viewingItemId);
+      }
+    });
+  }
+
+  if (dom.viewerPermDeleteBtn) {
+    dom.viewerPermDeleteBtn.addEventListener('click', () => {
+      if (state.viewingItemId && state.viewingItemIsTrash) {
+        openPermanentDeleteModal({ mode: 'single', itemId: state.viewingItemId });
+      }
+    });
+  }
 
   // Left Column Snapshot Actions & Click-to-Zoom Lightbox
   if (dom.viewerImageTrigger) {
@@ -9175,7 +10615,7 @@ function bindEvents() {
   if (dom.viewerAddSnapshotBtn) {
     dom.viewerAddSnapshotBtn.addEventListener('click', () => {
       const itemId = state.viewingItemId;
-      if (itemId) {
+      if (itemId && !state.viewingItemIsTrash) {
         closeAllViewModals({ preserveScrollLock: true });
         openEditItemModal(itemId);
       }
@@ -9192,8 +10632,11 @@ function bindEvents() {
     });
   }
 
-  // Delete Confirmation
+  // Soft Delete & Permanent Delete Confirmations
   dom.confirmDeleteBtn.addEventListener('click', handleConfirmDelete);
+  if (dom.confirmPermanentDeleteBtn) {
+    dom.confirmPermanentDeleteBtn.addEventListener('click', handleConfirmPermanentDelete);
+  }
 
   // Modal Close Controls
   document.querySelectorAll('[data-close-modal]').forEach((btn) => {
@@ -9205,6 +10648,9 @@ function bindEvents() {
         if (modalEl === dom.viewerModal) {
           closeAllViewModals();
         } else {
+          if (modalEl === dom.permanentDeleteModal) {
+            state.pendingPermanentAction = null;
+          }
           closeModal(modalEl);
         }
       }
@@ -9217,6 +10663,9 @@ function bindEvents() {
         if (overlay === dom.viewerModal) {
           closeAllViewModals();
         } else {
+          if (overlay === dom.permanentDeleteModal) {
+            state.pendingPermanentAction = null;
+          }
           closeModal(overlay);
         }
       }
@@ -9235,6 +10684,11 @@ function bindEvents() {
       }
       if (dom.imageLightboxModal && !dom.imageLightboxModal.hidden) {
         closeImageLightbox();
+        return;
+      }
+      if (dom.permanentDeleteModal && !dom.permanentDeleteModal.hidden) {
+        closeModal(dom.permanentDeleteModal);
+        state.pendingPermanentAction = null;
         return;
       }
       if (dom.cacheConfirmModal && !dom.cacheConfirmModal.hidden) {
