@@ -185,7 +185,7 @@ function createEmptyManifest(timestamp = new Date().toISOString()) {
 function loadSavedView() {
   try {
     const saved = sessionStorage.getItem(VIEW_STORAGE_KEY);
-    if (saved === 'all' || saved === 'trash' || INDEX_TYPES[saved]) {
+    if (saved === 'all' || INDEX_TYPES[saved]) {
       return saved;
     }
   } catch {
@@ -263,8 +263,11 @@ const state = {
   trashSyncedTimestamp: null,
   trashLoaded: false,
   trashLoading: false,
-  binWarningDismissed: false,
-  binEarlyWarnToastedNamespaces: new Set(),
+  settingsBinSearch: '',
+  settingsBinCategory: 'all',
+  emergencyPopupDismissedNamespaces: new Set(),
+  reopenSettingsTrashAfterViewer: false,
+  returnToEmergencyModalOnCancel: false,
   isAutoPurgingBin: false,
   binAutoPurgeBackoffUntil: 0,
 
@@ -273,7 +276,8 @@ const state = {
   syncStatus: 'idle', // 'idle' | 'cached' | 'syncing' | 'synced' | 'error'
 
   // Filters, Sorting & Pagination
-  activeView: loadSavedView(), // 'all' | 'section' | 'page' | 'archive' | 'trash'
+  activeView: loadSavedView(), // 'all' | 'section' | 'page' | 'archive'
+  activeSettingsTab: 'workspaces', // 'workspaces' | 'recycle-bin' | 'storage' | 'preferences'
   activeCategory: 'all',
   searchQuery: '',
   activeTag: null,
@@ -344,13 +348,16 @@ const dom = {
   closeSidebarBtn: document.getElementById('closeSidebarBtn'),
   brandResetLink: document.getElementById('brandResetLink'),
 
-  // Sidebar Workspace Switcher
+  // Sidebar Compact Workspace Switcher & All-in-One Dropdown
   workspaceSwitcherWrap: document.getElementById('workspaceSwitcherWrap'),
   workspaceSwitcherBtn: document.getElementById('workspaceSwitcherBtn'),
   activeWorkspaceName: document.getElementById('activeWorkspaceName'),
   activeWorkspaceModeBadge: document.getElementById('activeWorkspaceModeBadge'),
-  activeWorkspaceRepo: document.getElementById('activeWorkspaceRepo'),
+  wsMicroStorageTrack: document.getElementById('wsMicroStorageTrack'),
+  wsMicroStorageFill: document.getElementById('wsMicroStorageFill'),
   workspaceSwitcherMenu: document.getElementById('workspaceSwitcherMenu'),
+  wsDropdownRepo: document.getElementById('wsDropdownRepo'),
+  wsDropdownMeta: document.getElementById('wsDropdownMeta'),
   workspaceSwitcherList: document.getElementById('workspaceSwitcherList'),
   openWorkspaceManagerFromMenuBtn: document.getElementById('openWorkspaceManagerFromMenuBtn'),
 
@@ -362,29 +369,23 @@ const dom = {
   navPagesLabel: document.getElementById('navPagesLabel'),
   navArchivesBtn: document.getElementById('navArchivesBtn'),
   navArchivesLabel: document.getElementById('navArchivesLabel'),
-  navTrashBtn: document.getElementById('navTrashBtn'),
   countAllItems: document.getElementById('countAllItems'),
   countSections: document.getElementById('countSections'),
   countPages: document.getElementById('countPages'),
   countArchives: document.getElementById('countArchives'),
-  countTrash: document.getElementById('countTrash'),
-  navAddItemBtn: document.getElementById('navAddItemBtn'),
-  navAddItemLabel: document.getElementById('navAddItemLabel'),
-  navSettingsBtn: document.getElementById('navSettingsBtn'),
 
   sidebarTagList: document.getElementById('sidebarTagList'),
   clearTagFilterBtn: document.getElementById('clearTagFilterBtn'),
 
-  // Live Repository Storage Meter
+  // Clean Single-Button Sidebar Footer
+  sidebarSettingsBtn: document.getElementById('sidebarSettingsBtn'),
+
+  // Live Repository Storage Meter (Inside Workspace Dropdown)
   repoStorageCard: document.getElementById('repoStorageCard'),
   repoStorageText: document.getElementById('repoStorageText'),
   repoStorageBarTrack: document.getElementById('repoStorageBarTrack'),
   repoStorageBarFill: document.getElementById('repoStorageBarFill'),
   repoStorageHint: document.getElementById('repoStorageHint'),
-
-  sidebarRepoName: document.getElementById('sidebarRepoName'),
-  sidebarRepoMeta: document.getElementById('sidebarRepoMeta'),
-  sidebarConfigBtn: document.getElementById('sidebarConfigBtn'),
 
   topbarWorkspaceRoot: document.getElementById('topbarWorkspaceRoot'),
   topbarContextLabel: document.getElementById('topbarContextLabel'),
@@ -396,21 +397,8 @@ const dom = {
   headerAddItemBtn: document.getElementById('headerAddItemBtn'),
   headerAddItemLabel: document.getElementById('headerAddItemLabel'),
 
-  migrationBanner: document.getElementById('migrationBanner'),
-  migrationBannerDesc: document.getElementById('migrationBannerDesc'),
   migrateNowBtn: document.getElementById('migrateNowBtn'),
   migrateNowBtnLabel: document.getElementById('migrateNowBtnLabel'),
-
-  // Recycle Bin Stage A & Stage B Alert Banners + Empty Bin CTA
-  binGraceBanner: document.getElementById('binGraceBanner'),
-  binGraceTitle: document.getElementById('binGraceTitle'),
-  binGraceText: document.getElementById('binGraceText'),
-  binGraceReviewBtn: document.getElementById('binGraceReviewBtn'),
-  binGracePurgeNowBtn: document.getElementById('binGracePurgeNowBtn'),
-  binWarningBanner: document.getElementById('binWarningBanner'),
-  binWarningText: document.getElementById('binWarningText'),
-  binWarningReviewBtn: document.getElementById('binWarningReviewBtn'),
-  binWarningDismissBtn: document.getElementById('binWarningDismissBtn'),
   emptyTrashBtn: document.getElementById('emptyTrashBtn'),
 
   resultsCountText: document.getElementById('resultsCountText'),
@@ -418,7 +406,6 @@ const dom = {
   clearSearchBtn: document.getElementById('clearSearchBtn'),
   categoryFilterSelect: document.getElementById('categoryFilterSelect'),
   sortSelect: document.getElementById('sortSelect'),
-  pageSizeSelect: document.getElementById('pageSizeSelect'),
   tagFilterBar: document.getElementById('tagFilterBar'),
 
   errorBanner: document.getElementById('errorBanner'),
@@ -443,8 +430,70 @@ const dom = {
   paginationCounterText: document.getElementById('paginationCounterText'),
   loadMoreBtn: document.getElementById('loadMoreBtn'),
 
-  // Workspace Manager Modal (Settings + Browser Cache)
+  // 2-Column Settings & Control Center Modal
   settingsModal: document.getElementById('settingsModal'),
+  settingsModalScroll: document.getElementById('settingsModalScroll'),
+  settingsNavWorkspaces: document.getElementById('settingsNavWorkspaces'),
+  settingsNavRecycleBin: document.getElementById('settingsNavRecycleBin'),
+  settingsNavBinBadge: document.getElementById('settingsNavBinBadge'),
+  settingsNavStorage: document.getElementById('settingsNavStorage'),
+  settingsNavStorageDot: document.getElementById('settingsNavStorageDot'),
+  settingsNavPreferences: document.getElementById('settingsNavPreferences'),
+  settingsPanelWorkspaces: document.getElementById('settingsPanelWorkspaces'),
+  settingsPanelRecycleBin: document.getElementById('settingsPanelRecycleBin'),
+  settingsPanelStorage: document.getElementById('settingsPanelStorage'),
+  settingsPanelPreferences: document.getElementById('settingsPanelPreferences'),
+  settingsWorkspacesSummary: document.getElementById('settingsWorkspacesSummary'),
+
+  // Built-in Recycle Bin Panel inside Settings
+  settingsBinSummary: document.getElementById('settingsBinSummary'),
+  settingsBinNotices: document.getElementById('settingsBinNotices'),
+  settingsBinGraceNotice: document.getElementById('settingsBinGraceNotice'),
+  settingsBinGraceTitle: document.getElementById('settingsBinGraceTitle'),
+  settingsBinGraceText: document.getElementById('settingsBinGraceText'),
+  settingsPurgeExpiredBtn: document.getElementById('settingsPurgeExpiredBtn'),
+  settingsBinWarningNotice: document.getElementById('settingsBinWarningNotice'),
+  settingsBinWarningText: document.getElementById('settingsBinWarningText'),
+  settingsBinInfoNotice: document.getElementById('settingsBinInfoNotice'),
+  settingsBinControls: document.getElementById('settingsBinControls'),
+  settingsBinSearchInput: document.getElementById('settingsBinSearchInput'),
+  settingsBinCategorySelect: document.getElementById('settingsBinCategorySelect'),
+  settingsBinLoading: document.getElementById('settingsBinLoading'),
+  settingsBinEmpty: document.getElementById('settingsBinEmpty'),
+  settingsBinEmptyTitle: document.getElementById('settingsBinEmptyTitle'),
+  settingsBinEmptyDesc: document.getElementById('settingsBinEmptyDesc'),
+  settingsBinResetFilterBtn: document.getElementById('settingsBinResetFilterBtn'),
+  settingsBinGrid: document.getElementById('settingsBinGrid'),
+
+  // Storage & Cache Panel + Legacy Migration Card
+  settingsMigrationCard: document.getElementById('settingsMigrationCard'),
+  settingsMigrationDesc: document.getElementById('settingsMigrationDesc'),
+  settingsRepoStorageRepo: document.getElementById('settingsRepoStorageRepo'),
+  refreshRepoSizeBtn: document.getElementById('refreshRepoSizeBtn'),
+  settingsRepoStorageText: document.getElementById('settingsRepoStorageText'),
+  settingsRepoStorageTrack: document.getElementById('settingsRepoStorageTrack'),
+  settingsRepoStorageFill: document.getElementById('settingsRepoStorageFill'),
+  settingsRepoStorageHint: document.getElementById('settingsRepoStorageHint'),
+
+  // Preferences Panel
+  prefPageSizeGroup: document.getElementById('prefPageSizeGroup'),
+  prefThemeDarkBtn: document.getElementById('prefThemeDarkBtn'),
+  prefThemeLightBtn: document.getElementById('prefThemeLightBtn'),
+  prefQuickAddBtn: document.getElementById('prefQuickAddBtn'),
+  prefQuickAddLabel: document.getElementById('prefQuickAddLabel'),
+  prefQuickSyncBtn: document.getElementById('prefQuickSyncBtn'),
+
+  // Emergency-Only Auto-Delete Popup Modal (z-index: 1120)
+  emergencyTrashModal: document.getElementById('emergencyTrashModal'),
+  emergencyTrashTitle: document.getElementById('emergencyTrashTitle'),
+  emergencyTrashDesc: document.getElementById('emergencyTrashDesc'),
+  emergencyTrashCountdownLabel: document.getElementById('emergencyTrashCountdownLabel'),
+  emergencyTrashCountdown: document.getElementById('emergencyTrashCountdown'),
+  emergencyTrashList: document.getElementById('emergencyTrashList'),
+  emergencyTrashReviewBtn: document.getElementById('emergencyTrashReviewBtn'),
+  emergencyTrashPurgeBtn: document.getElementById('emergencyTrashPurgeBtn'),
+  emergencyTrashDismissBtn: document.getElementById('emergencyTrashDismissBtn'),
+
   wmNewWorkspaceBtn: document.getElementById('wmNewWorkspaceBtn'),
   workspaceManagerList: document.getElementById('workspaceManagerList'),
   exportIncludeTokensCheckbox: document.getElementById('exportIncludeTokensCheckbox'),
@@ -1159,12 +1208,14 @@ function resetInMemoryLibraryState() {
   state.trashLoaded = false;
   state.trashLoading = false;
   state.binWarningDismissed = false;
+  state.settingsBinSearch = '';
+  state.settingsBinCategory = 'all';
   state.isAutoPurgingBin = false;
   state.binAutoPurgeBackoffUntil = 0;
   state.syncStatus = 'idle';
   state.repoSizeKB = null;
   clearSessionCaches();
-  hideBinAlertBanners();
+  closeEmergencyTrashModal();
 }
 
 function hasRepoConfig(cfg = state.config) {
@@ -2464,7 +2515,7 @@ async function fetchRepoSizeFromGitHub(cfg = state.config) {
   return sizeKB;
 }
 
-async function refreshRepoSize({ cfg = state.config } = {}) {
+async function refreshRepoSize({ cfg = state.config, manual = false } = {}) {
   if (!hasRepoConfig(cfg)) {
     state.repoSizeKB = null;
     state.repoSizeLoading = false;
@@ -2480,14 +2531,20 @@ async function refreshRepoSize({ cfg = state.config } = {}) {
   }
 
   state.repoSizeLoading = true;
+  renderRepoStorageMeter();
   try {
     const freshSize = await fetchRepoSizeFromGitHub(cfg);
     if (getCacheNamespace(state.config) !== targetNamespace) return;
     if (freshSize !== null) {
       state.repoSizeKB = freshSize;
+      if (manual) {
+        showToast(`Repository size updated (${formatRepoSizeFromKB(freshSize)}).`, 'success');
+      }
     }
   } catch {
-    // Keep cached value silently if repo metadata fetch fails
+    if (manual && getCacheNamespace(state.config) === targetNamespace) {
+      showToast('Could not refresh repository size right now.', 'error');
+    }
   } finally {
     if (getCacheNamespace(state.config) === targetNamespace) {
       state.repoSizeLoading = false;
@@ -3711,22 +3768,58 @@ function getFilteredItems() {
    ============================================================================ */
 
 function renderRepoStorageMeter() {
-  if (!dom.repoStorageCard) return;
+  const configured = hasRepoConfig();
+  const sizeKB = state.repoSizeKB;
 
-  if (!hasRepoConfig()) {
-    dom.repoStorageCard.hidden = true;
+  if (!configured) {
+    if (dom.repoStorageCard) dom.repoStorageCard.hidden = true;
+    if (dom.wsMicroStorageTrack) dom.wsMicroStorageTrack.hidden = true;
+    if (dom.settingsRepoStorageRepo) {
+      dom.settingsRepoStorageRepo.textContent = 'No active GitHub repository connected.';
+    }
+    if (dom.settingsRepoStorageText) dom.settingsRepoStorageText.textContent = '— / 1.5 GB';
+    if (dom.settingsRepoStorageFill) {
+      dom.settingsRepoStorageFill.style.width = '0%';
+      dom.settingsRepoStorageFill.className = 'storage-bar-fill is-safe';
+    }
+    if (dom.settingsRepoStorageTrack) dom.settingsRepoStorageTrack.setAttribute('aria-valuenow', '0');
+    if (dom.settingsRepoStorageHint) dom.settingsRepoStorageHint.hidden = true;
+    if (dom.refreshRepoSizeBtn) dom.refreshRepoSizeBtn.disabled = true;
+    renderSettingsSidebarBadges();
     return;
   }
 
-  dom.repoStorageCard.hidden = false;
-  const sizeKB = state.repoSizeKB;
+  if (dom.repoStorageCard) dom.repoStorageCard.hidden = false;
+  if (dom.wsMicroStorageTrack) dom.wsMicroStorageTrack.hidden = false;
+  if (dom.refreshRepoSizeBtn) dom.refreshRepoSizeBtn.disabled = state.repoSizeLoading;
+  if (dom.settingsRepoStorageRepo) {
+    const accessLabel = state.config.token ? 'Read & write' : 'Read-only';
+    dom.settingsRepoStorageRepo.textContent = `${state.config.owner}/${state.config.repo} (${state.config.branch}) · ${accessLabel}`;
+  }
 
   if (sizeKB === null || !Number.isFinite(sizeKB)) {
-    dom.repoStorageText.textContent = state.repoSizeLoading ? 'Checking...' : '— / 1.5 GB';
-    dom.repoStorageBarFill.style.width = '0%';
-    dom.repoStorageBarFill.className = 'storage-bar-fill is-safe';
-    dom.repoStorageBarTrack.setAttribute('aria-valuenow', '0');
-    dom.repoStorageHint.hidden = true;
+    const placeholderText = state.repoSizeLoading ? 'Checking...' : '— / 1.5 GB';
+    if (dom.repoStorageText) dom.repoStorageText.textContent = placeholderText;
+    if (dom.repoStorageBarFill) {
+      dom.repoStorageBarFill.style.width = '0%';
+      dom.repoStorageBarFill.className = 'storage-bar-fill is-safe';
+    }
+    if (dom.repoStorageBarTrack) dom.repoStorageBarTrack.setAttribute('aria-valuenow', '0');
+    if (dom.repoStorageHint) dom.repoStorageHint.hidden = true;
+
+    if (dom.wsMicroStorageFill) {
+      dom.wsMicroStorageFill.style.width = '0%';
+      dom.wsMicroStorageFill.className = 'ws-micro-storage-fill is-safe';
+    }
+
+    if (dom.settingsRepoStorageText) dom.settingsRepoStorageText.textContent = placeholderText;
+    if (dom.settingsRepoStorageFill) {
+      dom.settingsRepoStorageFill.style.width = '0%';
+      dom.settingsRepoStorageFill.className = 'storage-bar-fill is-safe';
+    }
+    if (dom.settingsRepoStorageTrack) dom.settingsRepoStorageTrack.setAttribute('aria-valuenow', '0');
+    if (dom.settingsRepoStorageHint) dom.settingsRepoStorageHint.hidden = true;
+    renderSettingsSidebarBadges();
     return;
   }
 
@@ -3742,21 +3835,60 @@ function renderRepoStorageMeter() {
     hintText = 'Approaching 1.5 GB soft target';
   }
 
-  dom.repoStorageText.textContent = `${formatRepoSizeFromKB(sizeKB)} / 1.5 GB`;
-  dom.repoStorageBarFill.style.width = `${pct.toFixed(1)}%`;
-  dom.repoStorageBarFill.className = `storage-bar-fill ${levelClass}`;
-  dom.repoStorageBarTrack.setAttribute('aria-valuenow', String(Math.round(pct)));
-  dom.repoStorageBarTrack.title = `GitHub repository size: ${formatRepoSizeFromKB(
-    sizeKB
-  )} of 1.5 GB soft target`;
+  const formattedLabel = `${formatRepoSizeFromKB(sizeKB)} / 1.5 GB`;
+  const widthStr = `${pct.toFixed(1)}%`;
+  const titleStr = `GitHub repository size: ${formatRepoSizeFromKB(sizeKB)} of 1.5 GB soft target`;
 
-  if (hintText) {
-    dom.repoStorageHint.textContent = hintText;
-    dom.repoStorageHint.className = `storage-meter-hint ${levelClass}`;
-    dom.repoStorageHint.hidden = false;
-  } else {
-    dom.repoStorageHint.hidden = true;
+  // 1. Dropdown full meter
+  if (dom.repoStorageText) dom.repoStorageText.textContent = formattedLabel;
+  if (dom.repoStorageBarFill) {
+    dom.repoStorageBarFill.style.width = widthStr;
+    dom.repoStorageBarFill.className = `storage-bar-fill ${levelClass}`;
   }
+  if (dom.repoStorageBarTrack) {
+    dom.repoStorageBarTrack.setAttribute('aria-valuenow', String(Math.round(pct)));
+    dom.repoStorageBarTrack.title = titleStr;
+  }
+  if (dom.repoStorageHint) {
+    if (hintText) {
+      dom.repoStorageHint.textContent = hintText;
+      dom.repoStorageHint.className = `storage-meter-hint ${levelClass}`;
+      dom.repoStorageHint.hidden = false;
+    } else {
+      dom.repoStorageHint.hidden = true;
+    }
+  }
+
+  // 2. Micro 3px progress bar along bottom edge of Workspace Switcher button
+  if (dom.wsMicroStorageFill) {
+    dom.wsMicroStorageFill.style.width = widthStr;
+    dom.wsMicroStorageFill.className = `ws-micro-storage-fill ${levelClass}`;
+  }
+  if (dom.workspaceSwitcherBtn) {
+    dom.workspaceSwitcherBtn.title = `${state.config.owner}/${state.config.repo} · ${formattedLabel}`;
+  }
+
+  // 3. Settings > Storage & Cache card
+  if (dom.settingsRepoStorageText) dom.settingsRepoStorageText.textContent = formattedLabel;
+  if (dom.settingsRepoStorageFill) {
+    dom.settingsRepoStorageFill.style.width = widthStr;
+    dom.settingsRepoStorageFill.className = `storage-bar-fill ${levelClass}`;
+  }
+  if (dom.settingsRepoStorageTrack) {
+    dom.settingsRepoStorageTrack.setAttribute('aria-valuenow', String(Math.round(pct)));
+    dom.settingsRepoStorageTrack.title = titleStr;
+  }
+  if (dom.settingsRepoStorageHint) {
+    if (hintText) {
+      dom.settingsRepoStorageHint.textContent = hintText;
+      dom.settingsRepoStorageHint.className = `storage-meter-hint ${levelClass}`;
+      dom.settingsRepoStorageHint.hidden = false;
+    } else {
+      dom.settingsRepoStorageHint.hidden = true;
+    }
+  }
+
+  renderSettingsSidebarBadges();
 }
 
 function closeWorkspaceSwitcher() {
@@ -3780,6 +3912,7 @@ function toggleWorkspaceSwitcher() {
   dom.workspaceSwitcherBtn.classList.toggle('is-open', nextOpen);
   if (nextOpen) {
     renderWorkspaceSwitcher();
+    updateSidebarRepoStatus();
   }
 }
 
@@ -3792,7 +3925,9 @@ function renderWorkspaceSwitcher() {
     if (dom.activeWorkspaceModeBadge) {
       dom.activeWorkspaceModeBadge.hidden = true;
     }
-    dom.activeWorkspaceRepo.textContent = 'Connect a GitHub repository';
+    if (dom.workspaceSwitcherBtn) {
+      dom.workspaceSwitcherBtn.title = 'Connect a GitHub repository';
+    }
   } else {
     const modeCfg = WORKSPACE_MODES[normalizeWorkspaceMode(active.mode)];
     dom.activeWorkspaceName.textContent = active.name;
@@ -3801,7 +3936,6 @@ function renderWorkspaceSwitcher() {
       dom.activeWorkspaceModeBadge.className = `workspace-mode-badge is-mode-${modeCfg.key}`;
       dom.activeWorkspaceModeBadge.hidden = false;
     }
-    dom.activeWorkspaceRepo.textContent = `${active.owner}/${active.repo}`;
   }
 
   dom.workspaceSwitcherList.textContent = '';
@@ -3880,6 +4014,7 @@ async function switchWorkspace(workspaceId) {
 
   // Cleanly reset filters, pagination, active view, and in-memory caches for the new repo
   state.activeView = getDefaultViewForWorkspace();
+  state.lastActiveNonTrashView = state.activeView;
   state.activeCategory = 'all';
   state.activeTag = null;
   state.searchQuery = '';
@@ -3901,16 +4036,19 @@ async function switchWorkspace(workspaceId) {
 
 function updateSidebarRepoStatus() {
   if (!hasRepoConfig()) {
-    dom.sidebarRepoName.textContent = 'Not configured';
-    dom.sidebarRepoMeta.textContent = 'Connect a GitHub repo to sync';
-    dom.sidebarRepoMeta.className = 'repo-card-meta';
-    dom.sidebarConfigBtn.textContent = 'Add Workspace';
+    if (dom.wsDropdownRepo) dom.wsDropdownRepo.textContent = 'Not configured';
+    if (dom.wsDropdownMeta) {
+      dom.wsDropdownMeta.textContent = 'Connect a GitHub repository';
+      dom.wsDropdownMeta.className = 'ws-dropdown-meta';
+    }
     dom.refreshBtn.disabled = true;
     renderRepoStorageMeter();
     return;
   }
 
-  dom.sidebarRepoName.textContent = `${state.config.owner}/${state.config.repo}`;
+  if (dom.wsDropdownRepo) {
+    dom.wsDropdownRepo.textContent = `${state.config.owner}/${state.config.repo}`;
+  }
   const syncLabel =
     state.syncStatus === 'cached'
       ? 'Cached'
@@ -3921,14 +4059,16 @@ function updateSidebarRepoStatus() {
           : '';
   const suffix = syncLabel ? ` · ${syncLabel}` : '';
 
-  if (state.config.token) {
-    dom.sidebarRepoMeta.textContent = `Branch: ${state.config.branch}${suffix}`;
-    dom.sidebarRepoMeta.className = 'repo-card-meta is-connected';
-  } else {
-    dom.sidebarRepoMeta.textContent = `Branch: ${state.config.branch} · Read-only`;
-    dom.sidebarRepoMeta.className = 'repo-card-meta is-readonly';
+  if (dom.wsDropdownMeta) {
+    if (state.config.token) {
+      dom.wsDropdownMeta.textContent = `Branch: ${state.config.branch}${suffix}`;
+      dom.wsDropdownMeta.className = 'ws-dropdown-meta is-connected';
+    } else {
+      dom.wsDropdownMeta.textContent = `Branch: ${state.config.branch} · Read-only`;
+      dom.wsDropdownMeta.className = 'ws-dropdown-meta is-readonly';
+    }
   }
-  dom.sidebarConfigBtn.textContent = 'Manage Workspaces';
+
   dom.refreshBtn.disabled = state.isManifestLoading || state.loadingTypes.size > 0;
   renderRepoStorageMeter();
 }
@@ -3950,16 +4090,6 @@ function renderSidebarNavCounts() {
   dom.countPages.textContent = String(pagesCount);
   if (dom.countArchives) {
     dom.countArchives.textContent = String(archivesCount);
-  }
-  if (dom.countTrash) {
-    dom.countTrash.textContent = String(trashCount);
-    dom.countTrash.hidden = trashCount <= 0;
-    const hasUrgentTrash = state.trashItems.some((it) => {
-      const exp = new Date(it.expiresAt).getTime();
-      return Number.isFinite(exp) && Date.now() >= exp;
-    });
-    dom.countTrash.classList.toggle('has-items', trashCount > 0 && !hasUrgentTrash);
-    dom.countTrash.classList.toggle('has-urgent', trashCount > 0 && hasUrgentTrash);
   }
 
   // Mode-aware sidebar navigation visibility & labels
@@ -3992,11 +4122,11 @@ function renderSidebarNavCounts() {
   }
 
   // Mode-aware Add CTA labels
-  if (dom.navAddItemLabel) {
-    dom.navAddItemLabel.textContent = modeCfg.navAddLabel;
-  }
   if (dom.headerAddItemLabel) {
     dom.headerAddItemLabel.textContent = modeCfg.addLabel;
+  }
+  if (dom.prefQuickAddLabel) {
+    dom.prefQuickAddLabel.textContent = mode === 'zip-vault' ? 'Add New Archive' : 'Add New Item';
   }
 
   dom.navAllItemsBtn.classList.toggle('is-active', state.activeView === 'all');
@@ -4005,9 +4135,7 @@ function renderSidebarNavCounts() {
   if (dom.navArchivesBtn) {
     dom.navArchivesBtn.classList.toggle('is-active', state.activeView === 'archive');
   }
-  if (dom.navTrashBtn) {
-    dom.navTrashBtn.classList.toggle('is-active', state.activeView === 'trash');
-  }
+  renderSettingsSidebarBadges();
 
   if (dom.topbarWorkspaceRoot) {
     dom.topbarWorkspaceRoot.textContent = activeWs ? activeWs.name : 'Library';
@@ -4018,7 +4146,6 @@ function renderSidebarNavCounts() {
     section: mode === 'code-sections' ? 'All Sections' : 'Sections',
     page: mode === 'code-pages' ? 'All Pages' : 'Pages',
     archive: 'All Archives',
-    trash: 'Recycle Bin',
   };
   const baseLabel = viewTitleMap[state.activeView] || 'All Items';
   const contextParts = [baseLabel];
@@ -4030,22 +4157,7 @@ function renderSidebarNavCounts() {
   }
   dom.topbarContextLabel.textContent = contextParts.join(' / ');
 
-  const isTrashView = state.activeView === 'trash';
-  if (dom.emptyTrashBtn) {
-    dom.emptyTrashBtn.hidden = !isTrashView || !hasRepoConfig();
-    dom.emptyTrashBtn.disabled = trashCount === 0 || state.isSaving || state.isAutoPurgingBin;
-  }
-
-  if (isTrashView) {
-    dom.workspaceTitle.textContent = 'Recycle Bin';
-    if (dom.librarySummaryText) {
-      dom.librarySummaryText.textContent =
-        'Items stay here for 30 days before permanent removal from GitHub.';
-    }
-    if (dom.searchInput) {
-      dom.searchInput.placeholder = 'Search Recycle Bin by title...';
-    }
-  } else if (mode === 'zip-vault') {
+  if (mode === 'zip-vault') {
     dom.workspaceTitle.textContent = activeWs ? activeWs.name : 'ZIP / Theme Vault';
     if (dom.librarySummaryText) {
       dom.librarySummaryText.textContent =
@@ -4466,8 +4578,8 @@ function getTrashItemExpiryStatus(item, graceMap = null, nowMs = Date.now()) {
   };
 }
 
-function buildItemCard(item) {
-  const isBinned = Boolean(item.isBinned || state.activeView === 'trash');
+function buildItemCard(item, { forceBinned = false } = {}) {
+  const isBinned = Boolean(forceBinned || item.isBinned);
   const isPage = item.type === 'page';
   const isArchive = item.type === 'archive';
   const graceMap = isBinned ? readBinGraceMap(state.config) : null;
@@ -4822,13 +4934,31 @@ function handleLoadMore() {
   updatePaginationFooter(dom.sectionsGrid.children.length, filtered.length);
 }
 
+function syncPreferencesUI() {
+  if (dom.prefPageSizeGroup) {
+    dom.prefPageSizeGroup.querySelectorAll('[data-page-size]').forEach((btn) => {
+      const val = Number(btn.getAttribute('data-page-size'));
+      const active = val === state.pageSize;
+      btn.classList.toggle('is-active', active);
+      btn.setAttribute('aria-pressed', String(active));
+    });
+  }
+  const isLight = state.theme === 'light';
+  if (dom.prefThemeDarkBtn) {
+    dom.prefThemeDarkBtn.classList.toggle('is-active', !isLight);
+    dom.prefThemeDarkBtn.setAttribute('aria-pressed', String(!isLight));
+  }
+  if (dom.prefThemeLightBtn) {
+    dom.prefThemeLightBtn.classList.toggle('is-active', isLight);
+    dom.prefThemeLightBtn.setAttribute('aria-pressed', String(isLight));
+  }
+}
+
 function setPageSize(nextSize) {
   const validSize = savePageSize(nextSize);
   state.pageSize = validSize;
   resetPagination();
-  if (dom.pageSizeSelect) {
-    dom.pageSizeSelect.value = String(validSize);
-  }
+  syncPreferencesUI();
   renderAll();
 }
 
@@ -4839,9 +4969,13 @@ function renderAll() {
   renderCategoryFilterDropdown();
   renderTagFilters();
   renderSidebarNavCounts();
+  syncPreferencesUI();
   dom.clearSearchBtn.hidden = state.searchQuery.length === 0;
-  dom.migrationBanner.hidden =
-    !hasRepoConfig() || !state.isLegacyManifest || getActiveWorkspaceMode() === 'zip-vault';
+
+  // Keep Settings Recycle Bin & Storage panels live when Settings modal is open
+  if (dom.settingsModal && !dom.settingsModal.hidden) {
+    renderSettingsRecycleBin();
+  }
 
   if (!hasRepoConfig()) {
     cardImageObserver?.disconnect();
@@ -4851,7 +4985,7 @@ function renderAll() {
     dom.sectionsGrid.hidden = true;
     if (dom.paginationFooter) dom.paginationFooter.hidden = true;
     dom.resultsCountText.textContent = 'Not connected';
-    hideBinAlertBanners();
+    closeEmergencyTrashModal();
     return;
   }
 
@@ -4994,6 +5128,10 @@ function renderAll() {
 }
 
 async function setActiveView(view) {
+  if (view === 'trash') {
+    openSettingsModal({ tab: 'recycle-bin' });
+    return;
+  }
   state.activeView = view;
   state.activeCategory = 'all';
   state.activeTag = null;
@@ -5005,8 +5143,9 @@ async function setActiveView(view) {
   }
   closeMobileSidebar();
   renderAll();
+  evaluateRecycleBinNotificationsAndGrace();
 
-  if (hasRepoConfig() && (view === 'trash' || !state.isLegacyManifest)) {
+  if (hasRepoConfig() && !state.isLegacyManifest) {
     try {
       await ensureViewIndexesLoaded(view);
     } catch (err) {
@@ -5069,7 +5208,7 @@ function closeModal(modalEl, { deferScrollUnlock = false } = {}) {
  * and their nested overlays (Image Zoom Lightbox, Fullscreen mode, Live Preview Blob URL,
  * and active preview resize drag listeners).
  */
-function closeAllViewModals({ preserveScrollLock = false } = {}) {
+function closeAllViewModals({ preserveScrollLock = false, skipReopenSettings = false } = {}) {
   if (typeof activePreviewResizeCleanup === 'function') {
     activePreviewResizeCleanup();
   }
@@ -5092,6 +5231,10 @@ function closeAllViewModals({ preserveScrollLock = false } = {}) {
     dom.viewerDialog.classList.remove('is-preview-mode', 'is-archive-mode');
   }
 
+  const shouldReopenSettingsTrash =
+    !skipReopenSettings && Boolean(state.reopenSettingsTrashAfterViewer);
+  state.reopenSettingsTrashAfterViewer = false;
+
   // Clear viewer item state
   state.viewingItemId = null;
   state.viewingItemIsTrash = false;
@@ -5105,6 +5248,11 @@ function closeAllViewModals({ preserveScrollLock = false } = {}) {
     dom.viewerModal.classList.remove('is-open', 'is-viewer-fullscreen');
   }
 
+  if (shouldReopenSettingsTrash) {
+    openSettingsModal({ tab: 'recycle-bin' });
+    return;
+  }
+
   if (!preserveScrollLock) {
     syncBodyScrollLock();
   }
@@ -5114,7 +5262,9 @@ function closeAllModals() {
   if (sectionTagCombobox) {
     sectionTagCombobox.close();
   }
-  closeAllViewModals({ preserveScrollLock: true });
+  state.reopenSettingsTrashAfterViewer = false;
+  state.returnToEmergencyModalOnCancel = false;
+  closeAllViewModals({ preserveScrollLock: true, skipReopenSettings: true });
   document.querySelectorAll('.modal-overlay, .lightbox-overlay').forEach((overlay) => {
     overlay.hidden = true;
     overlay.classList.remove('is-open');
@@ -5437,10 +5587,77 @@ function loadWorkspaceIntoForm(workspaceId) {
   renderWorkspaceManagerList();
 }
 
-function openWorkspaceManagerModal({ mode = 'active' } = {}) {
+function switchSettingsTab(tabKey) {
+  const validTab =
+    tabKey === 'recycle-bin' || tabKey === 'storage' || tabKey === 'preferences'
+      ? tabKey
+      : 'workspaces';
+  state.activeSettingsTab = validTab;
+
+  const tabs = [
+    { key: 'workspaces', btn: dom.settingsNavWorkspaces, panel: dom.settingsPanelWorkspaces },
+    { key: 'recycle-bin', btn: dom.settingsNavRecycleBin, panel: dom.settingsPanelRecycleBin },
+    { key: 'storage', btn: dom.settingsNavStorage, panel: dom.settingsPanelStorage },
+    { key: 'preferences', btn: dom.settingsNavPreferences, panel: dom.settingsPanelPreferences },
+  ];
+
+  tabs.forEach(({ key, btn, panel }) => {
+    const active = key === validTab;
+    if (btn) {
+      btn.classList.toggle('is-active', active);
+      btn.setAttribute('aria-selected', String(active));
+    }
+    if (panel) {
+      panel.hidden = !active;
+    }
+  });
+
+  if (dom.settingsModalScroll) {
+    dom.settingsModalScroll.scrollTop = 0;
+  }
+
+  if (validTab === 'recycle-bin') {
+    renderSettingsRecycleBin();
+    if (hasRepoConfig()) {
+      ensureTrashIndexLoaded({ force: false, background: false })
+        .then(() => {
+          if (dom.settingsModal && !dom.settingsModal.hidden) {
+            renderSettingsRecycleBin();
+          }
+        })
+        .catch((err) => {
+          showToast('Recycle Bin sync failed', err.message, 'error', 5000);
+        });
+    }
+  } else if (validTab === 'storage') {
+    renderRepoStorageMeter();
+    renderSettingsSidebarBadges();
+    refreshBrowserCacheStats();
+  } else if (validTab === 'preferences') {
+    syncPreferencesUI();
+  } else if (validTab === 'workspaces') {
+    updateSettingsWorkspacesSummary();
+  }
+}
+
+function updateSettingsWorkspacesSummary() {
+  if (!dom.settingsWorkspacesSummary) return;
+  const activeWs = getActiveWorkspace();
+  if (activeWs && hasRepoConfig()) {
+    const modeCfg =
+      WORKSPACE_MODES[normalizeWorkspaceMode(activeWs.mode)] || WORKSPACE_MODES['code-both'];
+    dom.settingsWorkspacesSummary.textContent = `Active: ${activeWs.name} (${activeWs.owner}/${activeWs.repo} · ${activeWs.branch}) · ${modeCfg.label}`;
+  } else {
+    dom.settingsWorkspacesSummary.textContent =
+      'Connect and switch between GitHub repositories across one or multiple accounts.';
+  }
+}
+
+function openWorkspaceManagerModal({ mode = 'active', tab = 'workspaces' } = {}) {
   closeMobileSidebar();
   closeWorkspaceSwitcher();
-  closeAllViewModals({ preserveScrollLock: true });
+  closeEmergencyTrashModal({ preserveScrollLock: true });
+  closeAllViewModals({ preserveScrollLock: true, skipReopenSettings: true });
 
   if (mode === 'new' || state.workspaces.length === 0) {
     resetWorkspaceForm();
@@ -5448,13 +5665,29 @@ function openWorkspaceManagerModal({ mode = 'active' } = {}) {
     loadWorkspaceIntoForm(state.activeWorkspaceId || state.workspaces[0].id);
   }
 
+  updateSettingsWorkspacesSummary();
+  switchSettingsTab(tab);
+  renderSettingsSidebarBadges();
+  renderRepoStorageMeter();
+  syncPreferencesUI();
   openModal(dom.settingsModal);
   refreshBrowserCacheStats();
-  dom.wsName.focus();
+
+  if (dom.settingsModalScroll) {
+    dom.settingsModalScroll.scrollTop = 0;
+  }
+
+  if (tab === 'workspaces' && mode === 'new' && dom.wsName) {
+    dom.wsName.focus();
+  }
 }
 
-function openSettingsModal() {
-  openWorkspaceManagerModal({ mode: 'active' });
+function openSettingsModal(options = {}) {
+  const opts = options && typeof options === 'object' && !('target' in options) ? options : {};
+  openWorkspaceManagerModal({
+    mode: opts.mode || 'active',
+    tab: opts.tab || 'workspaces',
+  });
 }
 
 function showConnectionTestFeedback(message, statusClass) {
@@ -8762,6 +8995,14 @@ async function openViewerModal(itemId, { fromTrash = false } = {}) {
     : findItemAnywhereById(itemId);
   if (!item) return;
 
+  // If opening a binned item preview from inside Settings > Recycle Bin, hide Settings cleanly
+  // so the Viewer Modal (z-index: 1000) never opens underneath Settings (z-index: 1050),
+  // and return to Settings > Recycle Bin when the user closes the Viewer.
+  if (fromTrash && dom.settingsModal && !dom.settingsModal.hidden) {
+    state.reopenSettingsTrashAfterViewer = true;
+    closeModal(dom.settingsModal, { deferScrollUnlock: true });
+  }
+
   cleanupLivePreview();
   setViewerFullscreen(false);
   setPreviewViewport('desktop');
@@ -9265,9 +9506,439 @@ function formatGraceDurationText(ms) {
   return `${mins}m ${String(secs).padStart(2, '0')}s`;
 }
 
-function hideBinAlertBanners() {
-  if (dom.binWarningBanner) dom.binWarningBanner.hidden = true;
-  if (dom.binGraceBanner) dom.binGraceBanner.hidden = true;
+function collectWorkspaceAlerts(nowMs = Date.now()) {
+  const configured = hasRepoConfig();
+  if (!configured) {
+    return {
+      configured: false,
+      inGraceItems: [],
+      dueReadOnlyItems: [],
+      earlyWarningItems: [],
+      safeTrashItems: [],
+      trashCount: 0,
+      shortestGraceMs: Infinity,
+      storageAlert: null,
+      hasLegacyMigration: false,
+      totalNoticeCount: 0,
+      severity: 'clear',
+    };
+  }
+
+  const graceMap = readBinGraceMap(state.config);
+  const items = state.trashItems || [];
+  const inGraceItems = [];
+  const dueReadOnlyItems = [];
+  const earlyWarningItems = [];
+  const safeTrashItems = [];
+  let shortestGraceMs = Infinity;
+
+  items.forEach((item) => {
+    const expMs = new Date(item.expiresAt).getTime();
+    if (!Number.isFinite(expMs)) {
+      safeTrashItems.push(item);
+      return;
+    }
+
+    if (nowMs >= expMs) {
+      const deadline = Number(graceMap[item.id]);
+      const rem = Number.isFinite(deadline) && deadline > 0 ? deadline - nowMs : TRASH_GRACE_MS;
+      if (rem > 0) {
+        inGraceItems.push({ item, remainingMs: rem });
+        if (rem < shortestGraceMs) shortestGraceMs = rem;
+      } else if (!hasWriteConfig()) {
+        dueReadOnlyItems.push(item);
+      } else {
+        inGraceItems.push({ item, remainingMs: 0 });
+        shortestGraceMs = 0;
+      }
+    } else if (expMs - nowMs <= TRASH_EARLY_WARN_MS) {
+      const daysLeft = Math.max(1, Math.ceil((expMs - nowMs) / (24 * 60 * 60 * 1000)));
+      earlyWarningItems.push({ item, daysLeft, remainingMs: expMs - nowMs });
+    } else {
+      safeTrashItems.push(item);
+    }
+  });
+
+  const trashCount = Math.max(items.length, getManifestTrashCount());
+  let storageAlert = null;
+  if (state.repoSizeKB !== null && Number.isFinite(state.repoSizeKB)) {
+    if (state.repoSizeKB > REPO_SIZE_DANGER_KB) {
+      storageAlert = {
+        level: 'danger',
+        sizeText: formatRepoSizeFromKB(state.repoSizeKB),
+        message: `Repository is at ${formatRepoSizeFromKB(state.repoSizeKB)} / 1.5 GB. Consider creating Repo 2.`,
+      };
+    } else if (state.repoSizeKB >= REPO_SIZE_WARN_KB) {
+      storageAlert = {
+        level: 'warning',
+        sizeText: formatRepoSizeFromKB(state.repoSizeKB),
+        message: `Repository storage (${formatRepoSizeFromKB(state.repoSizeKB)}) exceeded 1.2 GB of the 1.5 GB soft target.`,
+      };
+    }
+  }
+
+  const hasLegacyMigration =
+    Boolean(state.isLegacyManifest) && getActiveWorkspaceMode() !== 'zip-vault';
+
+  const urgentCount = inGraceItems.length + dueReadOnlyItems.length;
+  const warningCount = earlyWarningItems.length + (storageAlert ? 1 : 0);
+  const infoCount =
+    (safeTrashItems.length > 0 || (trashCount > 0 && urgentCount === 0 && earlyWarningItems.length === 0)
+      ? 1
+      : 0) + (hasLegacyMigration ? 1 : 0);
+
+  const totalNoticeCount = urgentCount + warningCount + infoCount;
+
+  let severity = 'clear';
+  if (urgentCount > 0) severity = 'urgent';
+  else if (warningCount > 0) severity = 'warning';
+  else if (infoCount > 0) severity = 'info';
+
+  return {
+    configured: true,
+    inGraceItems,
+    dueReadOnlyItems,
+    earlyWarningItems,
+    safeTrashItems,
+    trashCount,
+    shortestGraceMs,
+    storageAlert,
+    hasLegacyMigration,
+    totalNoticeCount,
+    severity,
+  };
+}
+
+/**
+ * Updates subtle inside-Settings navigation indicators ONLY (zero badges on front dashboard):
+ * - Recycle Bin nav item count badge (hidden when 0, amber if <= 3d left, red if in 1-hour grace)
+ * - Storage & Cache nav item amber/red dot (shown when repo > 1.2 GB)
+ * - Legacy v1 -> v2 Migration card visibility inside Storage & Cache
+ */
+function renderSettingsSidebarBadges(nowMs = Date.now()) {
+  const summary = collectWorkspaceAlerts(nowMs);
+
+  if (dom.settingsNavBinBadge) {
+    const count = summary.configured ? summary.trashCount : 0;
+    const isUrgent = summary.inGraceItems.length + summary.dueReadOnlyItems.length > 0;
+    const isWarning = !isUrgent && summary.earlyWarningItems.length > 0;
+
+    dom.settingsNavBinBadge.classList.remove('is-warning', 'is-urgent');
+    if (count > 0) {
+      dom.settingsNavBinBadge.textContent = String(count);
+      dom.settingsNavBinBadge.hidden = false;
+      if (isUrgent) {
+        dom.settingsNavBinBadge.classList.add('is-urgent');
+      } else if (isWarning) {
+        dom.settingsNavBinBadge.classList.add('is-warning');
+      }
+    } else {
+      dom.settingsNavBinBadge.textContent = '';
+      dom.settingsNavBinBadge.hidden = true;
+    }
+  }
+
+  if (dom.settingsNavStorageDot) {
+    const hasStorageAlert = Boolean(summary.configured && summary.storageAlert);
+    dom.settingsNavStorageDot.hidden = !hasStorageAlert;
+    dom.settingsNavStorageDot.classList.toggle(
+      'is-danger',
+      Boolean(hasStorageAlert && summary.storageAlert.level === 'danger')
+    );
+  }
+
+  if (dom.settingsMigrationCard) {
+    dom.settingsMigrationCard.hidden = !summary.hasLegacyMigration;
+  }
+}
+
+/**
+ * Renders the full Recycle Bin experience inside Settings > Recycle Bin
+ * (header count, Empty Recycle Bin action, built-in notices/timeline strip,
+ * search + category filter, and responsive binned item cards grid).
+ */
+function renderSettingsRecycleBin(nowMs = Date.now()) {
+  const configured = hasRepoConfig();
+  const items = configured ? state.trashItems || [] : [];
+  const summary = collectWorkspaceAlerts(nowMs);
+  const expiredCount = summary.inGraceItems.length + summary.dueReadOnlyItems.length;
+
+  // 1. Header subtitle & Empty Bin button
+  if (dom.settingsBinSummary) {
+    if (!configured) {
+      dom.settingsBinSummary.textContent = 'Connect a GitHub workspace to manage deleted items';
+    } else {
+      const total = Math.max(items.length, getManifestTrashCount());
+      dom.settingsBinSummary.textContent = `${total} ${total === 1 ? 'item' : 'items'} in Recycle Bin`;
+    }
+  }
+
+  if (dom.emptyTrashBtn) {
+    dom.emptyTrashBtn.disabled =
+      !configured || items.length === 0 || state.isSaving || state.isAutoPurgingBin;
+  }
+
+  // 2. Built-in Notices & Timeline Strip (Urgent 1-hour grace / Amber <= 3 days / Calm 30-day info)
+  if (dom.settingsBinGraceNotice) {
+    if (configured && expiredCount > 0) {
+      dom.settingsBinGraceNotice.hidden = false;
+      if (dom.settingsBinGraceText) {
+        dom.settingsBinGraceText.textContent = '';
+        const itemWord = expiredCount === 1 ? 'item' : 'items';
+
+        if (summary.inGraceItems.length > 0 && Number.isFinite(summary.shortestGraceMs)) {
+          if (dom.settingsBinGraceTitle) {
+            dom.settingsBinGraceTitle.textContent = 'Urgent: Expired items in 1-hour grace countdown';
+          }
+          dom.settingsBinGraceText.appendChild(
+            document.createTextNode(
+              `${expiredCount} expired ${itemWord} will be permanently deleted from GitHub in `
+            )
+          );
+          const chip = document.createElement('span');
+          chip.className = 'bin-grace-countdown-chip tabular-nums';
+          chip.id = 'settingsBinGraceCountdownChip';
+          chip.textContent = formatGraceMMSS(summary.shortestGraceMs);
+          dom.settingsBinGraceText.appendChild(chip);
+
+          const suffix = hasWriteConfig()
+            ? ' — restore now if needed.'
+            : ' — add a GitHub PAT in Workspaces to auto-purge or restore.';
+          dom.settingsBinGraceText.appendChild(document.createTextNode(suffix));
+        } else {
+          if (dom.settingsBinGraceTitle) {
+            dom.settingsBinGraceTitle.textContent = 'Expired items passed the 1-hour grace window';
+          }
+          dom.settingsBinGraceText.textContent = `${expiredCount} expired ${itemWord} passed the 1-hour grace window. Add a GitHub PAT in Workspaces to permanently delete or restore.`;
+        }
+      }
+      if (dom.settingsPurgeExpiredBtn) {
+        dom.settingsPurgeExpiredBtn.disabled = state.isSaving || state.isAutoPurgingBin;
+      }
+    } else {
+      dom.settingsBinGraceNotice.hidden = true;
+    }
+  }
+
+  if (dom.settingsBinWarningNotice) {
+    const warnCount = summary.earlyWarningItems.length;
+    if (configured && warnCount > 0) {
+      dom.settingsBinWarningNotice.hidden = false;
+      if (dom.settingsBinWarningText) {
+        dom.settingsBinWarningText.textContent = `${warnCount} ${
+          warnCount === 1 ? 'item has' : 'items have'
+        } 3 days or less remaining before permanent deletion. Restore any items you want to keep.`;
+      }
+    } else {
+      dom.settingsBinWarningNotice.hidden = true;
+    }
+  }
+
+  if (dom.settingsBinInfoNotice) {
+    dom.settingsBinInfoNotice.hidden =
+      configured && (expiredCount > 0 || summary.earlyWarningItems.length > 0);
+  }
+
+  // 3. Loading state
+  const isInitialLoading = configured && state.trashLoading && !state.trashLoaded && items.length === 0;
+  if (dom.settingsBinLoading) {
+    dom.settingsBinLoading.hidden = !isInitialLoading;
+  }
+  if (isInitialLoading) {
+    if (dom.settingsBinControls) dom.settingsBinControls.hidden = true;
+    if (dom.settingsBinEmpty) dom.settingsBinEmpty.hidden = true;
+    if (dom.settingsBinGrid) dom.settingsBinGrid.textContent = '';
+    return;
+  }
+
+  // 4. Search & Category filter controls
+  if (dom.settingsBinControls) {
+    dom.settingsBinControls.hidden = !configured || items.length === 0;
+  }
+
+  if (dom.settingsBinSearchInput && dom.settingsBinSearchInput.value !== state.settingsBinSearch) {
+    dom.settingsBinSearchInput.value = state.settingsBinSearch;
+  }
+
+  if (dom.settingsBinCategorySelect) {
+    const categorySet = new Set();
+    items.forEach((item) => {
+      const cat = (item.category || 'Uncategorized').trim() || 'Uncategorized';
+      categorySet.add(cat);
+    });
+    const sortedCategories = Array.from(categorySet).sort((a, b) => a.localeCompare(b));
+    if (state.settingsBinCategory !== 'all' && !categorySet.has(state.settingsBinCategory)) {
+      state.settingsBinCategory = 'all';
+    }
+
+    dom.settingsBinCategorySelect.textContent = '';
+    const allOpt = document.createElement('option');
+    allOpt.value = 'all';
+    allOpt.textContent = 'All Categories';
+    dom.settingsBinCategorySelect.appendChild(allOpt);
+
+    sortedCategories.forEach((cat) => {
+      const opt = document.createElement('option');
+      opt.value = cat;
+      opt.textContent = cat;
+      dom.settingsBinCategorySelect.appendChild(opt);
+    });
+    dom.settingsBinCategorySelect.value = state.settingsBinCategory;
+  }
+
+  // 5. Filter & sort binned items (soonest-expiring / expired first)
+  const query = String(state.settingsBinSearch || '').trim().toLowerCase();
+  const selectedCat = state.settingsBinCategory || 'all';
+
+  const filteredItems = items
+    .filter((item) => {
+      const itemCat = (item.category || 'Uncategorized').trim() || 'Uncategorized';
+      if (selectedCat !== 'all' && itemCat !== selectedCat) return false;
+      if (!query) return true;
+      const haystack = [
+        item.title || '',
+        itemCat,
+        ...(Array.isArray(item.tags) ? item.tags : []),
+        INDEX_TYPES[item.originalType || item.type]?.label || '',
+      ]
+        .join(' ')
+        .toLowerCase();
+      return haystack.includes(query);
+    })
+    .sort((a, b) => {
+      const expA = new Date(a.expiresAt).getTime();
+      const expB = new Date(b.expiresAt).getTime();
+      const safeA = Number.isFinite(expA) ? expA : Number.MAX_SAFE_INTEGER;
+      const safeB = Number.isFinite(expB) ? expB : Number.MAX_SAFE_INTEGER;
+      return safeA - safeB;
+    });
+
+  // 6. Render grid or clean empty state
+  if (dom.settingsBinGrid) {
+    dom.settingsBinGrid.textContent = '';
+  }
+
+  if (!configured) {
+    if (dom.settingsBinEmpty) dom.settingsBinEmpty.hidden = false;
+    if (dom.settingsBinEmptyTitle) dom.settingsBinEmptyTitle.textContent = 'No workspace connected';
+    if (dom.settingsBinEmptyDesc) {
+      dom.settingsBinEmptyDesc.textContent =
+        'Connect a GitHub repository in Workspaces to view and restore Recycle Bin items.';
+    }
+    if (dom.settingsBinResetFilterBtn) dom.settingsBinResetFilterBtn.hidden = true;
+    return;
+  }
+
+  if (items.length === 0) {
+    if (dom.settingsBinEmpty) dom.settingsBinEmpty.hidden = false;
+    if (dom.settingsBinEmptyTitle) dom.settingsBinEmptyTitle.textContent = 'Recycle Bin is empty';
+    if (dom.settingsBinEmptyDesc) {
+      dom.settingsBinEmptyDesc.textContent =
+        'Deleted sections, pages, and ZIP archives stay safely here for 30 days before permanent removal from GitHub.';
+    }
+    if (dom.settingsBinResetFilterBtn) dom.settingsBinResetFilterBtn.hidden = true;
+    return;
+  }
+
+  if (filteredItems.length === 0) {
+    if (dom.settingsBinEmpty) dom.settingsBinEmpty.hidden = false;
+    if (dom.settingsBinEmptyTitle) dom.settingsBinEmptyTitle.textContent = 'No matching Recycle Bin items';
+    if (dom.settingsBinEmptyDesc) {
+      dom.settingsBinEmptyDesc.textContent =
+        'Try clearing your search query or choosing a different category filter.';
+    }
+    if (dom.settingsBinResetFilterBtn) dom.settingsBinResetFilterBtn.hidden = false;
+    return;
+  }
+
+  if (dom.settingsBinEmpty) dom.settingsBinEmpty.hidden = true;
+
+  if (dom.settingsBinGrid) {
+    const frag = document.createDocumentFragment();
+    filteredItems.forEach((item) => {
+      frag.appendChild(buildItemCard(item, { forceBinned: true }));
+    });
+    dom.settingsBinGrid.appendChild(frag);
+  }
+}
+
+/**
+ * Renders the Emergency-Only Auto-Delete Popup Modal (triggered ONLY when
+ * 1+ items have passed their 30-day expiresAt deadline and entered the 1-hour grace window).
+ */
+function renderEmergencyTrashModal(expiredItems, shortestRemainingMs, { overdueReadOnly = false } = {}) {
+  if (!dom.emergencyTrashModal) return;
+
+  const list = Array.isArray(expiredItems) ? expiredItems : [];
+  const count = list.length;
+  const itemWord = count === 1 ? 'item' : 'items';
+
+  if (dom.emergencyTrashTitle) {
+    dom.emergencyTrashTitle.textContent = 'Urgent: Expired Recycle Bin Items';
+  }
+  if (dom.emergencyTrashDesc) {
+    dom.emergencyTrashDesc.textContent = overdueReadOnly
+      ? `${count} expired ${itemWord} passed the 30-day retention and 1-hour grace window. Add a GitHub PAT in Workspaces to permanently delete or restore.`
+      : `${count} expired ${itemWord} passed the 30-day retention window and will be permanently deleted from GitHub when the 1-hour grace countdown finishes.`;
+  }
+  if (dom.emergencyTrashCountdownLabel) {
+    dom.emergencyTrashCountdownLabel.textContent = overdueReadOnly
+      ? 'Grace window elapsed'
+      : 'Permanent deletion in';
+  }
+  if (dom.emergencyTrashCountdown) {
+    dom.emergencyTrashCountdown.textContent = overdueReadOnly
+      ? '00:00'
+      : formatGraceMMSS(shortestRemainingMs);
+  }
+
+  if (dom.emergencyTrashList) {
+    dom.emergencyTrashList.textContent = '';
+    const MAX_VISIBLE = 5;
+    list.slice(0, MAX_VISIBLE).forEach((item) => {
+      const li = document.createElement('li');
+      li.className = 'emergency-trash-item';
+
+      const titleSpan = document.createElement('span');
+      titleSpan.className = 'emergency-trash-item-title';
+      titleSpan.textContent = item.title || 'Untitled item';
+
+      const typeKey = item.originalType || item.type || 'section';
+      const typeMeta = INDEX_TYPES[typeKey] || INDEX_TYPES.section;
+      const typeBadge = document.createElement('span');
+      typeBadge.className = 'emergency-trash-item-type';
+      typeBadge.textContent = typeMeta.label;
+
+      li.appendChild(titleSpan);
+      li.appendChild(typeBadge);
+      dom.emergencyTrashList.appendChild(li);
+    });
+
+    if (count > MAX_VISIBLE) {
+      const moreLi = document.createElement('li');
+      moreLi.className = 'emergency-trash-more';
+      const extra = count - MAX_VISIBLE;
+      moreLi.textContent = `and ${extra} more expired ${extra === 1 ? 'item' : 'items'}`;
+      dom.emergencyTrashList.appendChild(moreLi);
+    }
+  }
+
+  if (dom.emergencyTrashPurgeBtn) {
+    dom.emergencyTrashPurgeBtn.disabled = state.isSaving || state.isAutoPurgingBin;
+  }
+}
+
+function openEmergencyTrashModal(expiredItems, shortestRemainingMs, options = {}) {
+  if (!dom.emergencyTrashModal) return;
+  renderEmergencyTrashModal(expiredItems, shortestRemainingMs, options);
+  if (dom.emergencyTrashModal.hidden) {
+    openModal(dom.emergencyTrashModal);
+  }
+}
+
+function closeEmergencyTrashModal({ preserveScrollLock = false } = {}) {
+  if (!dom.emergencyTrashModal || dom.emergencyTrashModal.hidden) return;
+  closeModal(dom.emergencyTrashModal, { deferScrollUnlock: preserveScrollLock });
 }
 
 function getExpiredTrashItems(nowMs = Date.now()) {
@@ -9277,38 +9948,14 @@ function getExpiredTrashItems(nowMs = Date.now()) {
   });
 }
 
-function renderGraceBannerMessage(count, shortestRemainingMs, { overdueReadOnly = false } = {}) {
-  if (!dom.binGraceText) return;
-  dom.binGraceText.textContent = '';
-
-  const itemWord = count === 1 ? 'item' : 'items';
-
-  if (overdueReadOnly) {
-    dom.binGraceText.textContent = `${count} expired ${itemWord} in Recycle Bin passed the 1-hour grace window. Add a GitHub PAT in Workspaces to permanently delete or restore.`;
-    return;
-  }
-
-  dom.binGraceText.appendChild(
-    document.createTextNode(
-      `${count} expired ${itemWord} in Recycle Bin will be permanently deleted from GitHub in `
-    )
-  );
-  const chip = document.createElement('span');
-  chip.className = 'bin-grace-countdown-chip tabular-nums';
-  chip.id = 'binGraceCountdownChip';
-  chip.textContent = formatGraceMMSS(shortestRemainingMs);
-  dom.binGraceText.appendChild(chip);
-
-  const suffix = hasWriteConfig()
-    ? ' — Restore now if needed.'
-    : ' — Restore now if needed (add a PAT in Workspaces for auto-purge).';
-  dom.binGraceText.appendChild(document.createTextNode(suffix));
-}
-
 function tickBinGraceCountdown() {
   if (!hasRepoConfig() || state.trashItems.length === 0) {
     stopBinGraceCountdownTimer();
-    hideBinAlertBanners();
+    closeEmergencyTrashModal();
+    renderSettingsSidebarBadges();
+    if (dom.settingsModal && !dom.settingsModal.hidden && state.activeSettingsTab === 'recycle-bin') {
+      renderSettingsRecycleBin();
+    }
     return;
   }
 
@@ -9336,13 +9983,18 @@ function tickBinGraceCountdown() {
     }
   }
 
-  // Update live countdown chip in top banner without rebuilding DOM
-  const chipEl = document.getElementById('binGraceCountdownChip');
-  if (chipEl && activeGraceCount > 0 && Number.isFinite(shortestRemainingMs)) {
-    chipEl.textContent = formatGraceMMSS(shortestRemainingMs);
+  // 1. Update live countdown in Emergency Auto-Delete Popup Modal without rebuilding DOM
+  if (dom.emergencyTrashCountdown && activeGraceCount > 0 && Number.isFinite(shortestRemainingMs)) {
+    dom.emergencyTrashCountdown.textContent = formatGraceMMSS(shortestRemainingMs);
   }
 
-  // Update any visible pulsing red card pills in the Recycle Bin view
+  // 2. Update live countdown chip inside Settings > Recycle Bin notice box
+  const settingsChipEl = document.getElementById('settingsBinGraceCountdownChip');
+  if (settingsChipEl && activeGraceCount > 0 && Number.isFinite(shortestRemainingMs)) {
+    settingsChipEl.textContent = formatGraceMMSS(shortestRemainingMs);
+  }
+
+  // 3. Update any visible pulsing red card pills inside Settings > Recycle Bin grid
   document.querySelectorAll('[data-bin-grace-id]').forEach((el) => {
     const id = el.getAttribute('data-bin-grace-id');
     const deadline = id ? Number(graceMap[id]) : NaN;
@@ -9364,15 +10016,19 @@ function startBinGraceCountdownTimer() {
 }
 
 /**
- * Evaluates all items in state.trashItems against Date.now():
- * - Stage A: <= 3 days left (not expired) -> Amber early warning banner + 1 toast/session
- * - Stage B: Expired -> Guaranteed 1-hour grace window persisted in localStorage.
- *   Never deletes immediately on page open; auto-purges only after 1 hour elapses with write PAT.
+ * Silent background 30-day check & strict emergency-only 1-hour grace evaluation:
+ * - Safe items (> 3 days left) and <= 3 day early warnings NEVER interrupt the front dashboard
+ *   (no banners, no badges, no warning popups, no toasts on main dashboard; visible only inside Settings > Recycle Bin).
+ * - Expired items (now >= expiresAt) receive a guaranteed 1-hour localStorage-persisted grace window
+ *   and trigger the dedicated Emergency Auto-Delete Popup Modal (unless dismissed for this session
+ *   or while user is already reviewing Settings / confirming deletion).
+ * - Automatically purges expired items from GitHub once the 1-hour grace period reaches 00:00 (when PAT is present).
  */
 function evaluateRecycleBinNotificationsAndGrace() {
   if (!hasRepoConfig()) {
     stopBinGraceCountdownTimer();
-    hideBinAlertBanners();
+    closeEmergencyTrashModal();
+    renderSettingsSidebarBadges();
     return;
   }
 
@@ -9392,12 +10048,15 @@ function evaluateRecycleBinNotificationsAndGrace() {
   if (items.length === 0) {
     if (graceMapDirty) writeBinGraceMap(graceMap, state.config);
     stopBinGraceCountdownTimer();
-    hideBinAlertBanners();
+    closeEmergencyTrashModal();
+    renderSettingsSidebarBadges();
+    if (dom.settingsModal && !dom.settingsModal.hidden && state.activeSettingsTab === 'recycle-bin') {
+      renderSettingsRecycleBin();
+    }
     return;
   }
 
   const now = Date.now();
-  const earlyWarningItems = [];
   const inGraceItems = [];
   const dueForAutoPurgeItems = [];
 
@@ -9419,8 +10078,6 @@ function evaluateRecycleBinNotificationsAndGrace() {
       } else {
         inGraceItems.push({ item, remainingMs: graceDeadline - now });
       }
-    } else if (expMs - now <= TRASH_EARLY_WARN_MS) {
-      earlyWarningItems.push(item);
     }
   });
 
@@ -9428,46 +10085,41 @@ function evaluateRecycleBinNotificationsAndGrace() {
     writeBinGraceMap(graceMap, state.config);
   }
 
-  // Stage A — 3-Day Early Warning Banner
-  if (dom.binWarningBanner && dom.binWarningText) {
-    if (earlyWarningItems.length > 0 && !state.binWarningDismissed) {
-      const count = earlyWarningItems.length;
-      const msg = `Warning: ${count} ${
-        count === 1 ? 'item' : 'items'
-      } in your Recycle Bin ${count === 1 ? 'has' : 'have'} 3 days or less left before expiring.`;
-      dom.binWarningText.textContent = msg;
-      dom.binWarningBanner.hidden = false;
-
-      const ns = getCacheNamespace(state.config);
-      if (!state.binEarlyWarnToastedNamespaces.has(ns)) {
-        state.binEarlyWarnToastedNamespaces.add(ns);
-        showToast('Recycle Bin expiring soon', msg, 'warning', 5200);
-      }
-    } else {
-      dom.binWarningBanner.hidden = true;
-    }
+  // Manage background 1-second timer for active 1-hour grace countdowns
+  if (inGraceItems.length > 0) {
+    startBinGraceCountdownTimer();
+  } else {
+    stopBinGraceCountdownTimer();
   }
 
-  // Stage B — 1-Hour Grace Period Banner & Countdown Timer
-  if (dom.binGraceBanner) {
-    if (inGraceItems.length > 0) {
-      const shortestRemainingMs = Math.min(...inGraceItems.map((entry) => entry.remainingMs));
-      const totalExpiredVisible =
-        inGraceItems.length + (!hasWriteConfig() ? dueForAutoPurgeItems.length : 0);
-      renderGraceBannerMessage(totalExpiredVisible, shortestRemainingMs);
-      dom.binGraceBanner.hidden = false;
-      if (dom.binGracePurgeNowBtn) {
-        dom.binGracePurgeNowBtn.disabled = state.isSaving || state.isAutoPurgingBin;
-      }
-      startBinGraceCountdownTimer();
-    } else if (dueForAutoPurgeItems.length > 0 && !hasWriteConfig()) {
-      renderGraceBannerMessage(dueForAutoPurgeItems.length, 0, { overdueReadOnly: true });
-      dom.binGraceBanner.hidden = false;
-      stopBinGraceCountdownTimer();
-    } else {
-      dom.binGraceBanner.hidden = true;
-      stopBinGraceCountdownTimer();
+  // Update inside-Settings navigation badges and Recycle Bin panel (if open)
+  renderSettingsSidebarBadges(now);
+  if (dom.settingsModal && !dom.settingsModal.hidden && state.activeSettingsTab === 'recycle-bin') {
+    renderSettingsRecycleBin(now);
+  }
+
+  // Strict Emergency-Only Popup Trigger (ONLY for 30+ day expired items in 1-hour grace window)
+  const ns = getCacheNamespace(state.config);
+  const urgentItems = [
+    ...inGraceItems.map((entry) => entry.item),
+    ...(!hasWriteConfig() ? dueForAutoPurgeItems : []),
+  ];
+
+  if (urgentItems.length > 0) {
+    const shortestRemainingMs =
+      inGraceItems.length > 0 ? Math.min(...inGraceItems.map((entry) => entry.remainingMs)) : 0;
+    const overdueReadOnly = inGraceItems.length === 0 && dueForAutoPurgeItems.length > 0;
+    const dismissedForSession = state.emergencyPopupDismissedNamespaces.has(ns);
+    const settingsOpen = Boolean(dom.settingsModal && !dom.settingsModal.hidden);
+    const permDeleteOpen = Boolean(dom.permanentDeleteModal && !dom.permanentDeleteModal.hidden);
+
+    if (!dismissedForSession && !settingsOpen && !permDeleteOpen) {
+      openEmergencyTrashModal(urgentItems, shortestRemainingMs, { overdueReadOnly });
+    } else if (dom.emergencyTrashModal && !dom.emergencyTrashModal.hidden) {
+      renderEmergencyTrashModal(urgentItems, shortestRemainingMs, { overdueReadOnly });
     }
+  } else {
+    closeEmergencyTrashModal();
   }
 
   // Automatic Permanent Deletion ONLY after the 1-hour grace window has elapsed AND PAT is present
@@ -10113,6 +10765,7 @@ async function handleConfirmPermanentDelete() {
 
     state.syncStatus = 'synced';
     state.pendingPermanentAction = null;
+    state.returnToEmergencyModalOnCancel = false;
     closeModal(dom.permanentDeleteModal);
     evaluateRecycleBinNotificationsAndGrace();
     renderAll();
@@ -10183,7 +10836,7 @@ function bindEvents() {
   }
   if (dom.openWorkspaceManagerFromMenuBtn) {
     dom.openWorkspaceManagerFromMenuBtn.addEventListener('click', () => {
-      openWorkspaceManagerModal({ mode: 'new' });
+      openWorkspaceManagerModal({ mode: 'active', tab: 'workspaces' });
     });
   }
   document.addEventListener('click', (e) => {
@@ -10203,48 +10856,136 @@ function bindEvents() {
   if (dom.navArchivesBtn) {
     dom.navArchivesBtn.addEventListener('click', () => setActiveView('archive'));
   }
-  if (dom.navTrashBtn) {
-    dom.navTrashBtn.addEventListener('click', () => setActiveView('trash'));
-  }
 
-  // Recycle Bin Stage A & Stage B Alert Banner Controls + Empty Bin Button
-  if (dom.binWarningReviewBtn) {
-    dom.binWarningReviewBtn.addEventListener('click', () => setActiveView('trash'));
-  }
-  if (dom.binWarningDismissBtn) {
-    dom.binWarningDismissBtn.addEventListener('click', () => {
-      state.binWarningDismissed = true;
-      if (dom.binWarningBanner) dom.binWarningBanner.hidden = true;
+  // Clean Single-Button Sidebar Footer -> Settings & Control Center
+  if (dom.sidebarSettingsBtn) {
+    dom.sidebarSettingsBtn.addEventListener('click', () => {
+      openSettingsModal({ tab: 'workspaces' });
     });
   }
-  if (dom.binGraceReviewBtn) {
-    dom.binGraceReviewBtn.addEventListener('click', () => setActiveView('trash'));
+
+  // 2-Column Settings & Control Center Left Navigation Sidebar
+  [
+    dom.settingsNavWorkspaces,
+    dom.settingsNavRecycleBin,
+    dom.settingsNavStorage,
+    dom.settingsNavPreferences,
+  ].forEach((navBtn) => {
+    if (!navBtn) return;
+    navBtn.addEventListener('click', () => {
+      const targetTab = navBtn.getAttribute('data-settings-tab');
+      switchSettingsTab(targetTab);
+    });
+  });
+
+  // In-Settings Recycle Bin Controls (Search, Category Filter, Empty Bin, Delete Expired)
+  if (dom.settingsBinSearchInput) {
+    dom.settingsBinSearchInput.addEventListener('input', (e) => {
+      state.settingsBinSearch = e.target.value;
+      renderSettingsRecycleBin();
+    });
   }
-  if (dom.binGracePurgeNowBtn) {
-    dom.binGracePurgeNowBtn.addEventListener('click', () =>
-      openPermanentDeleteModal({ mode: 'purge-expired' })
-    );
+  if (dom.settingsBinCategorySelect) {
+    dom.settingsBinCategorySelect.addEventListener('change', (e) => {
+      state.settingsBinCategory = e.target.value || 'all';
+      renderSettingsRecycleBin();
+    });
+  }
+  if (dom.settingsBinResetFilterBtn) {
+    dom.settingsBinResetFilterBtn.addEventListener('click', () => {
+      state.settingsBinSearch = '';
+      state.settingsBinCategory = 'all';
+      if (dom.settingsBinSearchInput) dom.settingsBinSearchInput.value = '';
+      if (dom.settingsBinCategorySelect) dom.settingsBinCategorySelect.value = 'all';
+      renderSettingsRecycleBin();
+    });
+  }
+  if (dom.settingsPurgeExpiredBtn) {
+    dom.settingsPurgeExpiredBtn.addEventListener('click', () => {
+      state.returnToEmergencyModalOnCancel = false;
+      openPermanentDeleteModal({ mode: 'purge-expired' });
+    });
   }
   if (dom.emptyTrashBtn) {
-    dom.emptyTrashBtn.addEventListener('click', () =>
-      openPermanentDeleteModal({ mode: 'empty-all' })
-    );
+    dom.emptyTrashBtn.addEventListener('click', () => {
+      state.returnToEmergencyModalOnCancel = false;
+      openPermanentDeleteModal({ mode: 'empty-all' });
+    });
+  }
+
+  // Emergency-Only Auto-Delete Popup Actions
+  if (dom.emergencyTrashReviewBtn) {
+    dom.emergencyTrashReviewBtn.addEventListener('click', () => {
+      closeEmergencyTrashModal({ preserveScrollLock: true });
+      openSettingsModal({ tab: 'recycle-bin' });
+    });
+  }
+  if (dom.emergencyTrashPurgeBtn) {
+    dom.emergencyTrashPurgeBtn.addEventListener('click', () => {
+      closeEmergencyTrashModal({ preserveScrollLock: true });
+      state.returnToEmergencyModalOnCancel = true;
+      openPermanentDeleteModal({ mode: 'purge-expired' });
+    });
+  }
+  if (dom.emergencyTrashDismissBtn) {
+    dom.emergencyTrashDismissBtn.addEventListener('click', () => {
+      if (hasRepoConfig()) {
+        state.emergencyPopupDismissedNamespaces.add(getCacheNamespace(state.config));
+      }
+      state.returnToEmergencyModalOnCancel = false;
+      closeEmergencyTrashModal();
+    });
+  }
+
+  if (dom.refreshRepoSizeBtn) {
+    dom.refreshRepoSizeBtn.addEventListener('click', () => {
+      if (hasRepoConfig()) {
+        refreshRepoSize({ cfg: state.config, manual: true });
+      }
+    });
+  }
+
+  if (dom.prefPageSizeGroup) {
+    dom.prefPageSizeGroup.querySelectorAll('[data-page-size]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        setPageSize(Number(btn.getAttribute('data-page-size')));
+      });
+    });
+  }
+  if (dom.prefThemeDarkBtn) {
+    dom.prefThemeDarkBtn.addEventListener('click', () => applyTheme('dark'));
+  }
+  if (dom.prefThemeLightBtn) {
+    dom.prefThemeLightBtn.addEventListener('click', () => applyTheme('light'));
+  }
+  if (dom.prefQuickAddBtn) {
+    dom.prefQuickAddBtn.addEventListener('click', () => {
+      closeModal(dom.settingsModal);
+      openAddItemModal();
+    });
+  }
+  if (dom.prefQuickSyncBtn) {
+    dom.prefQuickSyncBtn.addEventListener('click', () => {
+      closeModal(dom.settingsModal);
+      if (hasRepoConfig()) {
+        loadLibrary({ force: true, silent: false });
+      }
+    });
   }
 
   // Primary Action Triggers
-  dom.navAddItemBtn.addEventListener('click', openAddItemModal);
   dom.headerAddItemBtn.addEventListener('click', openAddItemModal);
   dom.emptyPrimaryActionBtn.addEventListener('click', openAddItemModal);
 
-  dom.navSettingsBtn.addEventListener('click', openSettingsModal);
-  dom.sidebarConfigBtn.addEventListener('click', openSettingsModal);
-  dom.setupOpenSettingsBtn.addEventListener('click', () => openWorkspaceManagerModal({ mode: 'new' }));
+  dom.setupOpenSettingsBtn.addEventListener('click', () =>
+    openWorkspaceManagerModal({ mode: 'new', tab: 'workspaces' })
+  );
   if (dom.setupImportBackupBtn && dom.importWorkspacesInput) {
     dom.setupImportBackupBtn.addEventListener('click', () => {
       dom.importWorkspacesInput.click();
     });
   }
-  dom.errorSettingsBtn.addEventListener('click', openSettingsModal);
+  dom.errorSettingsBtn.addEventListener('click', () => openSettingsModal({ tab: 'workspaces' }));
 
   // Manual Sync (Force bypasses browser cache & clears stale code/image caches)
   dom.refreshBtn.addEventListener('click', () => loadLibrary({ force: true, silent: false }));
@@ -10290,13 +11031,6 @@ function bindEvents() {
     renderAll();
   });
 
-  if (dom.pageSizeSelect) {
-    dom.pageSizeSelect.value = String(state.pageSize);
-    dom.pageSizeSelect.addEventListener('change', (e) => {
-      setPageSize(Number(e.target.value));
-    });
-  }
-
   if (dom.loadMoreBtn) {
     dom.loadMoreBtn.addEventListener('click', handleLoadMore);
   }
@@ -10309,7 +11043,7 @@ function bindEvents() {
 
   dom.emptyResetFiltersBtn.addEventListener('click', resetFilters);
 
-  // Workspace Manager Modal (Settings + Backup + Browser Storage & Cache)
+  // Settings & Control Center Modal (Workspaces + Backup + Storage & Cache)
   dom.settingsForm.addEventListener('submit', handleSaveSettings);
   dom.testConnectionBtn.addEventListener('click', handleTestConnection);
   dom.clearSettingsBtn.addEventListener('click', handleClearSettings);
@@ -10639,6 +11373,16 @@ function bindEvents() {
   }
 
   // Modal Close Controls
+  const handleClosePermanentDeleteModal = () => {
+    const returnToEmergency = Boolean(state.returnToEmergencyModalOnCancel);
+    state.pendingPermanentAction = null;
+    state.returnToEmergencyModalOnCancel = false;
+    closeModal(dom.permanentDeleteModal);
+    if (returnToEmergency) {
+      evaluateRecycleBinNotificationsAndGrace();
+    }
+  };
+
   document.querySelectorAll('[data-close-modal]').forEach((btn) => {
     btn.addEventListener('click', () => {
       if (state.isSaving || state.isMigrating) return;
@@ -10647,10 +11391,9 @@ function bindEvents() {
       if (modalEl) {
         if (modalEl === dom.viewerModal) {
           closeAllViewModals();
+        } else if (modalEl === dom.permanentDeleteModal) {
+          handleClosePermanentDeleteModal();
         } else {
-          if (modalEl === dom.permanentDeleteModal) {
-            state.pendingPermanentAction = null;
-          }
           closeModal(modalEl);
         }
       }
@@ -10660,12 +11403,18 @@ function bindEvents() {
   document.querySelectorAll('.modal-overlay').forEach((overlay) => {
     overlay.addEventListener('click', (e) => {
       if (e.target === overlay && !state.isSaving && !state.isMigrating) {
+        if (overlay === dom.emergencyTrashModal) {
+          if (hasRepoConfig()) {
+            state.emergencyPopupDismissedNamespaces.add(getCacheNamespace(state.config));
+          }
+          closeEmergencyTrashModal();
+          return;
+        }
         if (overlay === dom.viewerModal) {
           closeAllViewModals();
+        } else if (overlay === dom.permanentDeleteModal) {
+          handleClosePermanentDeleteModal();
         } else {
-          if (overlay === dom.permanentDeleteModal) {
-            state.pendingPermanentAction = null;
-          }
           closeModal(overlay);
         }
       }
@@ -10686,9 +11435,15 @@ function bindEvents() {
         closeImageLightbox();
         return;
       }
+      if (dom.emergencyTrashModal && !dom.emergencyTrashModal.hidden) {
+        if (hasRepoConfig()) {
+          state.emergencyPopupDismissedNamespaces.add(getCacheNamespace(state.config));
+        }
+        closeEmergencyTrashModal();
+        return;
+      }
       if (dom.permanentDeleteModal && !dom.permanentDeleteModal.hidden) {
-        closeModal(dom.permanentDeleteModal);
-        state.pendingPermanentAction = null;
+        handleClosePermanentDeleteModal();
         return;
       }
       if (dom.cacheConfirmModal && !dom.cacheConfirmModal.hidden) {
@@ -10698,6 +11453,10 @@ function bindEvents() {
       }
       if (dom.deleteModal && !dom.deleteModal.hidden) {
         closeModal(dom.deleteModal);
+        return;
+      }
+      if (dom.viewerModal && !dom.viewerModal.hidden) {
+        closeAllViewModals();
         return;
       }
       closeAllModals();
@@ -10725,6 +11484,8 @@ function applyTheme(theme, { persist = true } = {}) {
     dom.themeToggleBtn.setAttribute('title', label);
     dom.themeToggleBtn.setAttribute('aria-pressed', String(nextTheme === 'light'));
   }
+
+  syncPreferencesUI();
 }
 
 function toggleTheme() {

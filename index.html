@@ -61,7 +61,7 @@
           </button>
         </div>
 
-        <!-- Notion / Linear-Style Multi-Repository Workspace Switcher -->
+        <!-- Compact Top Workspace Switcher + All-in-One Dropdown -->
         <div class="workspace-switcher-wrap" id="workspaceSwitcherWrap">
           <button
             type="button"
@@ -76,12 +76,15 @@
                 <span class="workspace-switcher-name" id="activeWorkspaceName">No Workspace</span>
                 <span class="workspace-mode-badge" id="activeWorkspaceModeBadge" hidden>Code</span>
               </div>
-              <div class="workspace-switcher-repo" id="activeWorkspaceRepo">Connect a GitHub repository</div>
             </div>
             <svg class="workspace-switcher-chevron" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <polyline points="7 15 12 20 17 15"></polyline>
               <polyline points="7 9 12 4 17 9"></polyline>
             </svg>
+            <!-- Sleek 3px Micro Storage Progress Bar along bottom edge -->
+            <span class="ws-micro-storage-track" id="wsMicroStorageTrack" aria-hidden="true" hidden>
+              <span class="ws-micro-storage-fill is-safe" id="wsMicroStorageFill" style="width: 0%"></span>
+            </span>
           </button>
 
           <div
@@ -91,7 +94,24 @@
             aria-label="Switch repository workspace"
             hidden
           >
-            <div class="workspace-menu-header">Workspaces</div>
+            <!-- Top Active Workspace Status & Live Repo Storage Meter -->
+            <div class="workspace-menu-status" id="wsDropdownStatus">
+              <div class="ws-dropdown-repo" id="wsDropdownRepo">Not configured</div>
+              <div class="ws-dropdown-meta" id="wsDropdownMeta">Connect a GitHub repository</div>
+
+              <div class="storage-meter ws-dropdown-storage" id="repoStorageCard" hidden>
+                <div class="storage-meter-header">
+                  <span class="storage-meter-label">Repo Storage</span>
+                  <span class="storage-meter-value tabular-nums" id="repoStorageText">— / 1.5 GB</span>
+                </div>
+                <div class="storage-bar-track" role="progressbar" aria-label="Repository storage usage" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="repoStorageBarTrack">
+                  <div class="storage-bar-fill is-safe" id="repoStorageBarFill" style="width: 0%"></div>
+                </div>
+                <div class="storage-meter-hint" id="repoStorageHint" hidden></div>
+              </div>
+            </div>
+
+            <div class="workspace-menu-header">Switch Workspace</div>
             <div id="workspaceSwitcherList" class="workspace-menu-list"></div>
             <div class="workspace-menu-footer">
               <button type="button" class="workspace-menu-manage-btn" id="openWorkspaceManagerFromMenuBtn">
@@ -146,40 +166,11 @@
             <span id="navArchivesLabel">All Archives</span>
             <span class="nav-count tabular-nums" id="countArchives">0</span>
           </button>
-
-          <button type="button" class="nav-item nav-item-trash" id="navTrashBtn" data-view-filter="trash">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <polyline points="3 6 5 6 21 6"></polyline>
-              <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
-              <line x1="10" y1="11" x2="10" y2="17"></line>
-              <line x1="14" y1="11" x2="14" y2="17"></line>
-            </svg>
-            <span>Recycle Bin</span>
-            <span class="nav-count nav-count-trash tabular-nums" id="countTrash" hidden>0</span>
-          </button>
-
-          <div class="sidebar-nav-spacer"></div>
-
-          <button type="button" class="nav-item" id="navAddItemBtn">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <line x1="12" y1="5" x2="12" y2="19"></line>
-              <line x1="5" y1="12" x2="19" y2="12"></line>
-            </svg>
-            <span id="navAddItemLabel">New Item</span>
-          </button>
-
-          <button type="button" class="nav-item" id="navSettingsBtn">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <circle cx="12" cy="12" r="3"></circle>
-              <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l-.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
-            </svg>
-            <span>Workspaces</span>
-          </button>
         </nav>
 
         <div class="sidebar-divider"></div>
 
-        <!-- Tag Directory -->
+        <!-- Generous Scrollable Tag Directory (60-65% of Sidebar Height) -->
         <div class="sidebar-section">
           <div class="sidebar-section-header">
             <h2 class="sidebar-heading">Tags</h2>
@@ -190,26 +181,21 @@
           </div>
         </div>
 
-        <!-- Live Repository Storage Meter & Workspace Management Footer -->
-        <div class="sidebar-footer">
-          <div class="repo-card">
-            <div class="storage-meter" id="repoStorageCard" hidden>
-              <div class="storage-meter-header">
-                <span class="storage-meter-label">Repo Storage</span>
-                <span class="storage-meter-value tabular-nums" id="repoStorageText">— / 1.5 GB</span>
-              </div>
-              <div class="storage-bar-track" role="progressbar" aria-label="Repository storage usage" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="repoStorageBarTrack">
-                <div class="storage-bar-fill is-safe" id="repoStorageBarFill" style="width: 0%"></div>
-              </div>
-              <div class="storage-meter-hint" id="repoStorageHint" hidden></div>
-            </div>
-
-            <div class="repo-card-name" id="sidebarRepoName">Not configured</div>
-            <div class="repo-card-meta" id="sidebarRepoMeta">Connect a GitHub repo to sync</div>
-            <button type="button" class="btn btn-secondary btn-sm btn-full" id="sidebarConfigBtn">
-              Manage Workspaces
-            </button>
-          </div>
+        <!-- Clean Single-Button Sidebar Footer -->
+        <div class="sidebar-dock">
+          <button
+            type="button"
+            class="sidebar-dock-settings-btn"
+            id="sidebarSettingsBtn"
+            aria-label="Open Settings and Control Center"
+            title="Settings & Control Center"
+          >
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="3"></circle>
+              <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l-.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+            </svg>
+            <span>Settings</span>
+          </button>
         </div>
       </aside>
 
@@ -287,75 +273,6 @@
         </header>
 
         <main class="workspace-content">
-          <!-- Legacy Single-File Upgrade Banner -->
-          <div id="migrationBanner" class="inline-alert inline-alert-upgrade" role="region" aria-label="Library schema upgrade" hidden>
-            <div class="inline-alert-content">
-              <strong>Upgrade available: Split data.json into faster Sections &amp; Pages indexes</strong>
-              <p id="migrationBannerDesc">
-                Your repository currently uses the legacy single-file <code>data.json</code>. Migrate to a lightweight v2 manifest with separate <code>sections/index.json</code> and <code>pages/index.json</code> files for lazy loading and instant caching.
-              </p>
-            </div>
-            <div class="inline-alert-actions">
-              <button type="button" class="btn btn-primary btn-sm" id="migrateNowBtn">
-                <span class="btn-spinner" aria-hidden="true" hidden></span>
-                <span class="btn-label" id="migrateNowBtnLabel">Migrate Now</span>
-              </button>
-            </div>
-          </div>
-          <!-- Stage B: Urgent 1-Hour Grace Period Auto-Purge Banner (Expired Items) -->
-          <div id="binGraceBanner" class="inline-alert inline-alert-urgent" role="alert" aria-live="polite" hidden>
-            <div class="inline-alert-icon" aria-hidden="true">
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                <circle cx="12" cy="12" r="10"></circle>
-                <polyline points="12 6 12 12 16 14"></polyline>
-              </svg>
-            </div>
-            <div class="inline-alert-content">
-              <strong id="binGraceTitle">Expired items scheduled for permanent deletion</strong>
-              <p id="binGraceText" class="tabular-nums"></p>
-            </div>
-            <div class="inline-alert-actions">
-              <button type="button" class="btn btn-secondary btn-sm" id="binGraceReviewBtn">
-                Review &amp; Restore
-              </button>
-              <button type="button" class="btn btn-danger btn-sm" id="binGracePurgeNowBtn">
-                Delete Expired Now
-              </button>
-            </div>
-          </div>
-
-          <!-- Stage A: 3-Day Early Warning Banner -->
-          <div id="binWarningBanner" class="inline-alert inline-alert-warning" role="status" hidden>
-            <div class="inline-alert-icon" aria-hidden="true">
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path>
-                <line x1="12" y1="9" x2="12" y2="13"></line>
-                <line x1="12" y1="17" x2="12.01" y2="17"></line>
-              </svg>
-            </div>
-            <div class="inline-alert-content">
-              <strong>Recycle Bin items expiring soon</strong>
-              <p id="binWarningText"></p>
-            </div>
-            <div class="inline-alert-actions">
-              <button type="button" class="btn btn-secondary btn-sm" id="binWarningReviewBtn">
-                Review Recycle Bin
-              </button>
-              <button
-                type="button"
-                class="icon-btn icon-btn-sm"
-                id="binWarningDismissBtn"
-                aria-label="Dismiss expiration warning"
-                title="Dismiss warning"
-              >
-                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <line x1="18" y1="6" x2="6" y2="18"></line>
-                  <line x1="6" y1="6" x2="18" y2="18"></line>
-                </svg>
-              </button>
-            </div>
-          </div>
-
           <!-- Workspace Header & Search / Filter Controls -->
           <section class="toolbar-section" aria-label="Search and filter items">
             <div class="toolbar-heading-row">
@@ -367,13 +284,6 @@
               </div>
               <div class="toolbar-heading-right">
                 <div class="toolbar-stats tabular-nums" id="resultsCountText">0 items</div>
-                <button type="button" class="btn btn-danger btn-sm" id="emptyTrashBtn" hidden disabled>
-                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                    <polyline points="3 6 5 6 21 6"></polyline>
-                    <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
-                  </svg>
-                  <span>Empty Recycle Bin</span>
-                </button>
               </div>
             </div>
 
@@ -418,15 +328,6 @@
                   <option value="newest">Newest first</option>
                   <option value="oldest">Oldest first</option>
                   <option value="title">Title (A–Z)</option>
-                </select>
-              </div>
-
-              <div class="page-size-control">
-                <label for="pageSizeSelect" class="sr-only">Items per page</label>
-                <select id="pageSizeSelect" class="select-input select-input-page-size" aria-label="Items per page">
-                  <option value="24">Show: 24</option>
-                  <option value="48" selected>Show: 48</option>
-                  <option value="96">Show: 96</option>
                 </select>
               </div>
             </div>
@@ -562,7 +463,7 @@
     </div>
 
     <!-- =================================================================== -->
-    <!-- MODAL 1: Multi-Repository Workspace Manager & Backup                -->
+    <!-- MODAL 1: 2-Column Settings & Control Center                         -->
     <!-- =================================================================== -->
     <div
       id="settingsModal"
@@ -572,15 +473,15 @@
       aria-labelledby="settingsModalTitle"
       hidden
     >
-      <div class="modal-dialog modal-xl workspace-manager-dialog">
-        <div class="modal-header">
+      <div class="modal-dialog settings-cc-dialog">
+        <div class="modal-header settings-cc-header">
           <div>
-            <h2 id="settingsModalTitle" class="modal-title">Workspace Manager</h2>
+            <h2 id="settingsModalTitle" class="modal-title">Settings &amp; Control Center</h2>
             <p class="modal-subtitle">
-              Connect multiple repositories across one or more GitHub accounts. Stored locally in your browser via localStorage.
+              Manage GitHub workspaces, Recycle Bin items, storage caches, and preferences.
             </p>
           </div>
-          <button type="button" class="icon-btn" data-close-modal="settingsModal" aria-label="Close workspace manager">
+          <button type="button" class="icon-btn" data-close-modal="settingsModal" aria-label="Close Settings and Control Center">
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <line x1="18" y1="6" x2="6" y2="18"></line>
               <line x1="6" y1="6" x2="18" y2="18"></line>
@@ -588,230 +489,619 @@
           </button>
         </div>
 
-        <div class="workspace-manager-body">
-          <!-- Left Panel: Saved Workspaces + Export/Import Backup -->
-          <div class="wm-list-panel">
-            <div class="wm-panel-header">
-              <span class="wm-panel-title">Saved Workspaces</span>
-              <button type="button" class="btn btn-primary btn-sm" id="wmNewWorkspaceBtn">
-                + New Workspace
-              </button>
-            </div>
+        <!-- 2-Column Settings Body: Left Vertical Nav + Right Scrollable Panel -->
+        <div class="settings-cc-body">
+          <nav class="settings-cc-sidebar" role="tablist" aria-label="Settings sections" aria-orientation="vertical">
+            <button
+              type="button"
+              class="settings-nav-item is-active"
+              id="settingsNavWorkspaces"
+              role="tab"
+              aria-selected="true"
+              aria-controls="settingsPanelWorkspaces"
+              data-settings-tab="workspaces"
+            >
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polygon points="12 2 2 7 12 12 22 7 12 2"></polygon>
+                <polyline points="2 17 12 22 22 17"></polyline>
+                <polyline points="2 12 12 17 22 12"></polyline>
+              </svg>
+              <span>Workspaces</span>
+            </button>
 
-            <div id="workspaceManagerList" class="wm-list" role="list"></div>
+            <button
+              type="button"
+              class="settings-nav-item"
+              id="settingsNavRecycleBin"
+              role="tab"
+              aria-selected="false"
+              aria-controls="settingsPanelRecycleBin"
+              data-settings-tab="recycle-bin"
+            >
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polyline points="3 6 5 6 21 6"></polyline>
+                <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
+                <line x1="10" y1="11" x2="10" y2="17"></line>
+                <line x1="14" y1="11" x2="14" y2="17"></line>
+              </svg>
+              <span>Recycle Bin</span>
+              <span class="settings-nav-badge tabular-nums" id="settingsNavBinBadge" hidden>0</span>
+            </button>
 
-            <!-- Export / Import Backup Section -->
-            <div class="wm-backup-section">
-              <div class="wm-backup-title">Backup &amp; Restore</div>
-              <label class="wm-checkbox-row" for="exportIncludeTokensCheckbox">
-                <input type="checkbox" id="exportIncludeTokensCheckbox" />
-                <span>Include PAT tokens in backup</span>
-              </label>
-              <p class="wm-backup-note">
-                Default export omits tokens for safety. Only include tokens if transferring privately between your own devices.
-              </p>
-              <div class="wm-backup-actions">
-                <button type="button" class="btn btn-secondary btn-sm" id="exportWorkspacesBtn">
-                  Export (.json)
+            <button
+              type="button"
+              class="settings-nav-item"
+              id="settingsNavStorage"
+              role="tab"
+              aria-selected="false"
+              aria-controls="settingsPanelStorage"
+              data-settings-tab="storage"
+            >
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <ellipse cx="12" cy="5" rx="9" ry="3"></ellipse>
+                <path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"></path>
+                <path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"></path>
+              </svg>
+              <span>Storage &amp; Cache</span>
+              <span class="settings-nav-dot is-warning" id="settingsNavStorageDot" title="Repository size exceeded 1.2 GB" hidden></span>
+            </button>
+
+            <button
+              type="button"
+              class="settings-nav-item"
+              id="settingsNavPreferences"
+              role="tab"
+              aria-selected="false"
+              aria-controls="settingsPanelPreferences"
+              data-settings-tab="preferences"
+            >
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <line x1="4" y1="21" x2="4" y2="14"></line>
+                <line x1="4" y1="10" x2="4" y2="3"></line>
+                <line x1="12" y1="21" x2="12" y2="12"></line>
+                <line x1="12" y1="8" x2="12" y2="3"></line>
+                <line x1="20" y1="21" x2="20" y2="16"></line>
+                <line x1="20" y1="12" x2="20" y2="3"></line>
+                <line x1="1" y1="14" x2="7" y2="14"></line>
+                <line x1="9" y1="8" x2="15" y2="8"></line>
+                <line x1="17" y1="16" x2="23" y2="16"></line>
+              </svg>
+              <span>Preferences</span>
+            </button>
+          </nav>
+
+          <div class="settings-cc-content" id="settingsModalScroll">
+            <!-- SECTION 1: Workspaces -->
+            <section
+              class="settings-panel"
+              id="settingsPanelWorkspaces"
+              role="tabpanel"
+              aria-labelledby="settingsNavWorkspaces"
+            >
+              <div class="settings-panel-header">
+                <div>
+                  <h3 class="settings-panel-title">Workspaces</h3>
+                  <p class="settings-panel-subtitle" id="settingsWorkspacesSummary">
+                    Connect and switch between GitHub repositories across one or multiple accounts.
+                  </p>
+                </div>
+                <button type="button" class="btn btn-primary btn-sm" id="wmNewWorkspaceBtn">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <line x1="12" y1="5" x2="12" y2="19"></line>
+                    <line x1="5" y1="12" x2="19" y2="12"></line>
+                  </svg>
+                  <span>New Workspace</span>
                 </button>
-                <button type="button" class="btn btn-secondary btn-sm" id="importWorkspacesBtn">
-                  Import (.json)
-                </button>
-                <input
-                  type="file"
-                  id="importWorkspacesInput"
-                  accept=".json,application/json"
-                  class="sr-only"
-                />
-              </div>
-            </div>
-          </div>
-
-          <!-- Right Column: Add / Edit Workspace Form + Browser Storage & Cache -->
-          <div class="wm-right-col">
-            <form id="settingsForm" class="wm-form-panel" novalidate>
-              <input type="hidden" id="editingWorkspaceId" value="" />
-
-              <div class="wm-form-header">
-                <h3 class="wm-form-title" id="wmFormTitle">Add Workspace</h3>
-                <span class="wm-form-hint" id="wmFormHint">Connect a public or private GitHub repository</span>
               </div>
 
-              <div class="form-grid-2">
-                <div class="form-field">
-                  <label for="wsName" class="form-label">Workspace Name <span class="req">*</span></label>
-                  <input
-                    type="text"
-                    id="wsName"
-                    name="name"
-                    class="text-input"
-                    placeholder="e.g. Main Code Library or Themes Vault 1"
-                    required
-                  />
+              <div class="workspace-manager-body">
+                <!-- Saved Workspaces List + Backup & Restore -->
+                <div class="wm-list-panel">
+                  <div class="wm-panel-header">
+                    <span class="wm-panel-title">Saved Workspaces</span>
+                  </div>
+
+                  <div id="workspaceManagerList" class="wm-list" role="list"></div>
+
+                  <!-- Export / Import Backup Section -->
+                  <div class="wm-backup-section">
+                    <div class="wm-backup-title">Backup &amp; Restore</div>
+                    <label class="wm-checkbox-row" for="exportIncludeTokensCheckbox">
+                      <input type="checkbox" id="exportIncludeTokensCheckbox" />
+                      <span>Include PAT tokens in backup</span>
+                    </label>
+                    <p class="wm-backup-note">
+                      Default export omits tokens for safety. Only include tokens if transferring privately between your own devices.
+                    </p>
+                    <div class="wm-backup-actions">
+                      <button type="button" class="btn btn-secondary btn-sm" id="exportWorkspacesBtn">
+                        Export (.json)
+                      </button>
+                      <button type="button" class="btn btn-secondary btn-sm" id="importWorkspacesBtn">
+                        Import (.json)
+                      </button>
+                      <input
+                        type="file"
+                        id="importWorkspacesInput"
+                        accept=".json,application/json"
+                        class="sr-only"
+                      />
+                    </div>
+                  </div>
                 </div>
 
-                <div class="form-field">
-                  <label for="wsMode" class="form-label">Workspace Mode <span class="req">*</span></label>
-                  <select id="wsMode" name="mode" class="select-input select-input-form">
-                    <option value="code-both">Sections &amp; Pages (Code Library)</option>
-                    <option value="code-sections">Sections Only</option>
-                    <option value="code-pages">Pages Only</option>
-                    <option value="zip-vault">ZIP / Theme Vault (Up to 25 MB)</option>
+                <!-- Add / Edit Workspace Form -->
+                <div class="wm-right-col">
+                  <form id="settingsForm" class="wm-form-panel" novalidate>
+                    <input type="hidden" id="editingWorkspaceId" value="" />
+
+                    <div class="wm-form-header">
+                      <h4 class="wm-form-title" id="wmFormTitle">Add Workspace</h4>
+                      <span class="wm-form-hint" id="wmFormHint">Connect a public or private GitHub repository</span>
+                    </div>
+
+                    <div class="form-grid-2">
+                      <div class="form-field">
+                        <label for="wsName" class="form-label">Workspace Name <span class="req">*</span></label>
+                        <input
+                          type="text"
+                          id="wsName"
+                          name="name"
+                          class="text-input"
+                          placeholder="e.g. Main Code Library or Themes Vault 1"
+                          required
+                        />
+                      </div>
+
+                      <div class="form-field">
+                        <label for="wsMode" class="form-label">Workspace Mode <span class="req">*</span></label>
+                        <select id="wsMode" name="mode" class="select-input select-input-form">
+                          <option value="code-both">Sections &amp; Pages (Code Library)</option>
+                          <option value="code-sections">Sections Only</option>
+                          <option value="code-pages">Pages Only</option>
+                          <option value="zip-vault">ZIP / Theme Vault (Up to 25 MB)</option>
+                        </select>
+                      </div>
+                    </div>
+
+                    <div class="form-grid-2">
+                      <div class="form-field">
+                        <label for="ghOwner" class="form-label">GitHub Username or Org <span class="req">*</span></label>
+                        <input
+                          type="text"
+                          id="ghOwner"
+                          name="owner"
+                          class="text-input"
+                          placeholder="e.g. octocat"
+                          autocomplete="username"
+                          required
+                        />
+                      </div>
+
+                      <div class="form-field">
+                        <label for="ghRepo" class="form-label">Repository Name <span class="req">*</span></label>
+                        <input
+                          type="text"
+                          id="ghRepo"
+                          name="repo"
+                          class="text-input"
+                          placeholder="e.g. code-library"
+                          required
+                        />
+                      </div>
+                    </div>
+
+                    <div class="form-field">
+                      <label for="ghBranch" class="form-label">Branch</label>
+                      <input
+                        type="text"
+                        id="ghBranch"
+                        name="branch"
+                        class="text-input"
+                        placeholder="main"
+                        value="main"
+                      />
+                      <p class="field-help">Defaults to <code>main</code> if left blank.</p>
+                    </div>
+
+                    <!-- Single-Account Convenience: Reuse Saved PAT from Matching Owner -->
+                    <div id="reusePatBox" class="reuse-pat-box" hidden>
+                      <label class="wm-checkbox-row" for="reusePatCheckbox">
+                        <input type="checkbox" id="reusePatCheckbox" />
+                        <span id="reusePatLabel">Reuse saved PAT from owner</span>
+                      </label>
+                      <p class="field-help">
+                        Automatically applies the existing Fine-Grained PAT saved for this GitHub account. Uncheck to enter a separate token.
+                      </p>
+                    </div>
+
+                    <div class="form-field" id="ghTokenFieldWrap">
+                      <label for="ghToken" class="form-label">Fine-Grained Personal Access Token (PAT)</label>
+                      <div class="password-input-wrap">
+                        <input
+                          type="password"
+                          id="ghToken"
+                          name="shelfcode_github_pat"
+                          class="text-input mono-input"
+                          placeholder="github_pat_..."
+                          autocomplete="new-password"
+                          autocorrect="off"
+                          autocapitalize="off"
+                          spellcheck="false"
+                        />
+                        <button
+                          type="button"
+                          id="toggleTokenVisibilityBtn"
+                          class="input-inline-btn input-eye-btn"
+                          aria-label="Show token"
+                          aria-pressed="false"
+                          title="Show token"
+                        >
+                          <svg class="icon-eye-open" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path>
+                            <circle cx="12" cy="12" r="3"></circle>
+                          </svg>
+                          <svg class="icon-eye-closed" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" hidden>
+                            <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"></path>
+                            <line x1="1" y1="1" x2="23" y2="23"></line>
+                          </svg>
+                        </button>
+                      </div>
+                      <p class="field-help">
+                        Required for creating, editing, deleting, or reading private repositories. Grant <strong>Contents: Read and write</strong> scope for the target repository.
+                      </p>
+                    </div>
+
+                    <div id="connectionTestResult" class="connection-result" hidden></div>
+
+                    <div class="modal-footer modal-footer-split wm-form-footer">
+                      <div class="footer-left-group">
+                        <button type="button" class="btn btn-ghost" id="testConnectionBtn">
+                          <span class="btn-label">Test Connection</span>
+                        </button>
+                        <button type="button" class="btn btn-danger-ghost" id="clearSettingsBtn" hidden>
+                          Delete Workspace
+                        </button>
+                      </div>
+                      <div class="footer-right-group">
+                        <button type="submit" class="btn btn-primary" id="saveSettingsBtn">Save Workspace</button>
+                      </div>
+                    </div>
+                  </form>
+                </div>
+              </div>
+            </section>
+
+            <!-- SECTION 2: Recycle Bin (All Bin Items + Notices & Timeline Live Here) -->
+            <section
+              class="settings-panel"
+              id="settingsPanelRecycleBin"
+              role="tabpanel"
+              aria-labelledby="settingsNavRecycleBin"
+              hidden
+            >
+              <div class="settings-panel-header">
+                <div>
+                  <h3 class="settings-panel-title">Recycle Bin</h3>
+                  <p class="settings-panel-subtitle tabular-nums" id="settingsBinSummary">
+                    0 items in Recycle Bin
+                  </p>
+                </div>
+                <button type="button" class="btn btn-danger btn-sm" id="emptyTrashBtn" disabled>
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <polyline points="3 6 5 6 21 6"></polyline>
+                    <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
+                  </svg>
+                  <span>Empty Recycle Bin</span>
+                </button>
+              </div>
+
+              <!-- Built-in Recycle Bin Notices & Timeline Strip -->
+              <div class="settings-bin-notices" id="settingsBinNotices">
+                <!-- Urgent 1-Hour Grace Countdown Box -->
+                <div class="bin-notice-box is-urgent" id="settingsBinGraceNotice" role="alert" hidden>
+                  <div class="bin-notice-icon" aria-hidden="true">
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                      <circle cx="12" cy="12" r="10"></circle>
+                      <polyline points="12 6 12 12 16 14"></polyline>
+                    </svg>
+                  </div>
+                  <div class="bin-notice-body">
+                    <strong class="bin-notice-title" id="settingsBinGraceTitle">Expired items in 1-hour grace countdown</strong>
+                    <p class="bin-notice-text tabular-nums" id="settingsBinGraceText"></p>
+                  </div>
+                  <button type="button" class="btn btn-danger btn-sm" id="settingsPurgeExpiredBtn">
+                    Delete Expired Now
+                  </button>
+                </div>
+
+                <!-- Amber <= 3 Days Early Warning Strip -->
+                <div class="bin-notice-box is-warning" id="settingsBinWarningNotice" role="status" hidden>
+                  <div class="bin-notice-icon" aria-hidden="true">
+                    <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                      <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path>
+                      <line x1="12" y1="9" x2="12" y2="13"></line>
+                      <line x1="12" y1="17" x2="12.01" y2="17"></line>
+                    </svg>
+                  </div>
+                  <div class="bin-notice-body">
+                    <strong class="bin-notice-title">Items expiring within 3 days</strong>
+                    <p class="bin-notice-text" id="settingsBinWarningText"></p>
+                  </div>
+                </div>
+
+                <!-- Calm Default Info Strip -->
+                <div class="bin-notice-box is-info" id="settingsBinInfoNotice">
+                  <div class="bin-notice-icon" aria-hidden="true">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                      <circle cx="12" cy="12" r="10"></circle>
+                      <line x1="12" y1="16" x2="12" y2="12"></line>
+                      <line x1="12" y1="8" x2="12.01" y2="8"></line>
+                    </svg>
+                  </div>
+                  <div class="bin-notice-body">
+                    <p class="bin-notice-text">
+                      Deleted sections, pages, and ZIP archives stay safely here for 30 days before permanent removal from GitHub.
+                    </p>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Search & Category Filter for Binned Items -->
+              <div class="settings-bin-controls" id="settingsBinControls" hidden>
+                <div class="search-field">
+                  <svg class="search-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <circle cx="11" cy="11" r="8"></circle>
+                    <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+                  </svg>
+                  <input
+                    type="search"
+                    id="settingsBinSearchInput"
+                    class="search-input"
+                    placeholder="Search Recycle Bin by title..."
+                    autocomplete="off"
+                    aria-label="Search Recycle Bin by title"
+                  />
+                </div>
+                <div class="filter-select-wrap">
+                  <label for="settingsBinCategorySelect" class="sr-only">Filter binned items by category</label>
+                  <select id="settingsBinCategorySelect" class="select-input" aria-label="Filter binned items by category">
+                    <option value="all">All Categories</option>
                   </select>
                 </div>
               </div>
 
-              <div class="form-grid-2">
-                <div class="form-field">
-                  <label for="ghOwner" class="form-label">GitHub Username or Org <span class="req">*</span></label>
-                  <input
-                    type="text"
-                    id="ghOwner"
-                    name="owner"
-                    class="text-input"
-                    placeholder="e.g. octocat"
-                    autocomplete="username"
-                    required
-                  />
-                </div>
-
-                <div class="form-field">
-                  <label for="ghRepo" class="form-label">Repository Name <span class="req">*</span></label>
-                  <input
-                    type="text"
-                    id="ghRepo"
-                    name="repo"
-                    class="text-input"
-                    placeholder="e.g. code-library"
-                    required
-                  />
-                </div>
+              <!-- Loading State for Recycle Bin -->
+              <div class="settings-bin-loading" id="settingsBinLoading" hidden>
+                <span class="inline-spinner" aria-hidden="true"></span>
+                <span>Loading Recycle Bin from GitHub...</span>
               </div>
 
-              <div class="form-field">
-                <label for="ghBranch" class="form-label">Branch</label>
-                <input
-                  type="text"
-                  id="ghBranch"
-                  name="branch"
-                  class="text-input"
-                  placeholder="main"
-                  value="main"
-                />
-                <p class="field-help">Defaults to <code>main</code> if left blank.</p>
-              </div>
-
-              <!-- Single-Account Convenience: Reuse Saved PAT from Matching Owner -->
-              <div id="reusePatBox" class="reuse-pat-box" hidden>
-                <label class="wm-checkbox-row" for="reusePatCheckbox">
-                  <input type="checkbox" id="reusePatCheckbox" />
-                  <span id="reusePatLabel">Reuse saved PAT from owner</span>
-                </label>
-                <p class="field-help">
-                  Automatically applies the existing Fine-Grained PAT saved for this GitHub account. Uncheck to enter a separate token.
+              <!-- Empty State Card -->
+              <div class="settings-bin-empty" id="settingsBinEmpty" hidden>
+                <div class="settings-bin-empty-icon" aria-hidden="true">
+                  <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+                    <polyline points="3 6 5 6 21 6"></polyline>
+                    <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
+                  </svg>
+                </div>
+                <h4 class="settings-bin-empty-title" id="settingsBinEmptyTitle">Recycle Bin is empty</h4>
+                <p class="settings-bin-empty-desc" id="settingsBinEmptyDesc">
+                  Deleted sections, pages, and ZIP archives stay safely here for 30 days before permanent removal from GitHub.
                 </p>
+                <button type="button" class="btn btn-secondary btn-sm" id="settingsBinResetFilterBtn" hidden>
+                  Clear Filters
+                </button>
               </div>
 
-              <div class="form-field" id="ghTokenFieldWrap">
-                <label for="ghToken" class="form-label">Fine-Grained Personal Access Token (PAT)</label>
-                <div class="password-input-wrap">
-                  <input
-                    type="password"
-                    id="ghToken"
-                    name="shelfcode_github_pat"
-                    class="text-input mono-input"
-                    placeholder="github_pat_..."
-                    autocomplete="new-password"
-                    autocorrect="off"
-                    autocapitalize="off"
-                    spellcheck="false"
-                  />
+              <!-- Responsive Binned Item Cards Grid -->
+              <div class="settings-bin-grid" id="settingsBinGrid" aria-label="Recycle Bin items"></div>
+            </section>
+
+            <!-- SECTION 3: Storage & Cache -->
+            <section
+              class="settings-panel settings-cards-stack"
+              id="settingsPanelStorage"
+              role="tabpanel"
+              aria-labelledby="settingsNavStorage"
+              hidden
+            >
+              <div class="settings-panel-header">
+                <div>
+                  <h3 class="settings-panel-title">Storage &amp; Cache</h3>
+                  <p class="settings-panel-subtitle">
+                    Monitor active GitHub repository size and manage local browser metadata and thumbnail caches.
+                  </p>
+                </div>
+              </div>
+
+              <!-- Legacy v1 -> v2 Migration Notice Card (shown only for legacy v1 repos) -->
+              <section class="settings-card settings-migration-card" id="settingsMigrationCard" aria-label="Legacy v1 Manifest Upgrade" hidden>
+                <div class="settings-card-header">
+                  <div>
+                    <h4 class="settings-card-title">Upgrade Legacy v1 Manifest to v2</h4>
+                    <p class="settings-card-subtitle" id="settingsMigrationDesc">
+                      Your repository currently uses the legacy single-file <code>data.json</code>. Migrate to a lightweight v2 manifest with separate <code>sections/index.json</code> and <code>pages/index.json</code> files for faster lazy loading.
+                    </p>
+                  </div>
+                  <button type="button" class="btn btn-primary btn-sm" id="migrateNowBtn">
+                    <span class="btn-spinner" aria-hidden="true" hidden></span>
+                    <span class="btn-label" id="migrateNowBtnLabel">Migrate Now</span>
+                  </button>
+                </div>
+              </section>
+
+              <!-- Active Repository Storage Card -->
+              <section class="settings-card" id="settingsRepoStorageCard" aria-label="Active Repository Storage">
+                <div class="settings-card-header">
+                  <div>
+                    <h4 class="settings-card-title">Active GitHub Repository Storage</h4>
+                    <p class="settings-card-subtitle" id="settingsRepoStorageRepo">No active GitHub repository connected.</p>
+                  </div>
                   <button
                     type="button"
-                    id="toggleTokenVisibilityBtn"
-                    class="input-inline-btn input-eye-btn"
-                    aria-label="Show token"
-                    aria-pressed="false"
-                    title="Show token"
+                    id="refreshRepoSizeBtn"
+                    class="btn btn-secondary btn-sm"
+                    title="Refresh GitHub repository size"
                   >
-                    <svg class="icon-eye-open" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                      <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path>
-                      <circle cx="12" cy="12" r="3"></circle>
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <polyline points="23 4 23 10 17 10"></polyline>
+                      <polyline points="1 20 1 14 7 14"></polyline>
+                      <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path>
                     </svg>
-                    <svg class="icon-eye-closed" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" hidden>
-                      <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"></path>
-                      <line x1="1" y1="1" x2="23" y2="23"></line>
+                    <span>Refresh</span>
+                  </button>
+                </div>
+
+                <div class="settings-repo-meter-wrap">
+                  <div class="storage-meter-header">
+                    <span class="storage-meter-label">GitHub Repository Size (1.5 GB soft target)</span>
+                    <span class="storage-meter-value tabular-nums" id="settingsRepoStorageText">— / 1.5 GB</span>
+                  </div>
+                  <div
+                    class="storage-bar-track storage-bar-track-lg"
+                    role="progressbar"
+                    aria-label="Active repository storage usage"
+                    aria-valuemin="0"
+                    aria-valuemax="100"
+                    aria-valuenow="0"
+                    id="settingsRepoStorageTrack"
+                  >
+                    <div class="storage-bar-fill is-safe" id="settingsRepoStorageFill" style="width: 0%"></div>
+                  </div>
+                  <div class="storage-meter-hint" id="settingsRepoStorageHint" hidden></div>
+                </div>
+              </section>
+
+              <!-- Browser Storage & Cache Card -->
+              <section class="settings-card" id="browserCacheSection" aria-label="Browser Storage and Cache">
+                <div class="settings-card-header">
+                  <div>
+                    <h4 class="settings-card-title">Browser Storage &amp; Cache</h4>
+                    <p class="settings-card-subtitle">Local browser disk usage for cached JSON metadata and preview thumbnails.</p>
+                  </div>
+                  <button
+                    type="button"
+                    id="refreshCacheStatsBtn"
+                    class="btn btn-secondary btn-sm"
+                    aria-label="Refresh browser cache size"
+                    title="Recalculate browser cache size"
+                  >
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <polyline points="23 4 23 10 17 10"></polyline>
+                      <polyline points="1 20 1 14 7 14"></polyline>
+                      <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path>
                     </svg>
+                    <span>Refresh</span>
                   </button>
                 </div>
-                <p class="field-help">
-                  Required for creating, editing, deleting, or reading private repositories. Grant <strong>Contents: Read and write</strong> scope for the target repository.
-                </p>
-              </div>
 
-              <div id="connectionTestResult" class="connection-result" hidden></div>
+                <div class="wm-cache-grid">
+                  <div class="wm-cache-stat">
+                    <span class="wm-cache-stat-label">Metadata Cache (localStorage)</span>
+                    <span class="wm-cache-stat-value tabular-nums" id="cacheLocalStorageSize">Calculating...</span>
+                  </div>
+                  <div class="wm-cache-stat">
+                    <span class="wm-cache-stat-label">Image Thumbnail Cache (IndexedDB)</span>
+                    <span class="wm-cache-stat-value tabular-nums" id="cacheIndexedDbSize">Calculating...</span>
+                  </div>
+                  <div class="wm-cache-stat wm-cache-stat-total">
+                    <span class="wm-cache-stat-label">Total Browser Cache</span>
+                    <span class="wm-cache-stat-value tabular-nums" id="cacheTotalSize">Calculating...</span>
+                  </div>
+                </div>
 
-              <div class="modal-footer modal-footer-split wm-form-footer">
-                <div class="footer-left-group">
-                  <button type="button" class="btn btn-ghost" id="testConnectionBtn">
-                    <span class="btn-label">Test Connection</span>
+                <div class="wm-cache-actions">
+                  <button type="button" class="btn btn-secondary btn-sm" id="clearCacheOnlyBtn">
+                    Clear Cache Only
                   </button>
-                  <button type="button" class="btn btn-danger-ghost" id="clearSettingsBtn" hidden>
-                    Delete Workspace
+                  <button type="button" class="btn btn-danger btn-sm" id="wipeAllDataBtn">
+                    Wipe All &amp; Sign Out
                   </button>
                 </div>
-                <div class="footer-right-group">
-                  <button type="button" class="btn btn-secondary" data-close-modal="settingsModal">Close</button>
-                  <button type="submit" class="btn btn-primary" id="saveSettingsBtn">Save Workspace</button>
-                </div>
-              </div>
-            </form>
+              </section>
+            </section>
 
-            <!-- Browser Local Storage & Cache Viewer / Cleaner -->
-            <section class="wm-cache-section" id="browserCacheSection" aria-label="Browser Storage and Cache">
-              <div class="wm-cache-header">
+            <!-- SECTION 4: Preferences -->
+            <section
+              class="settings-panel settings-cards-stack"
+              id="settingsPanelPreferences"
+              role="tabpanel"
+              aria-labelledby="settingsNavPreferences"
+              hidden
+            >
+              <div class="settings-panel-header">
                 <div>
-                  <h3 class="wm-cache-title">Browser Storage &amp; Cache</h3>
-                  <p class="wm-cache-subtitle">Local browser disk usage for cached JSON metadata and preview thumbnails.</p>
-                </div>
-                <button
-                  type="button"
-                  id="refreshCacheStatsBtn"
-                  class="icon-btn icon-btn-sm"
-                  aria-label="Refresh browser cache size"
-                  title="Recalculate browser cache size"
-                >
-                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                    <polyline points="23 4 23 10 17 10"></polyline>
-                    <polyline points="1 20 1 14 7 14"></polyline>
-                    <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path>
-                  </svg>
-                </button>
-              </div>
-
-              <div class="wm-cache-grid">
-                <div class="wm-cache-stat">
-                  <span class="wm-cache-stat-label">Metadata Cache (localStorage)</span>
-                  <span class="wm-cache-stat-value tabular-nums" id="cacheLocalStorageSize">Calculating...</span>
-                </div>
-                <div class="wm-cache-stat">
-                  <span class="wm-cache-stat-label">Image Thumbnail Cache (IndexedDB)</span>
-                  <span class="wm-cache-stat-value tabular-nums" id="cacheIndexedDbSize">Calculating...</span>
-                </div>
-                <div class="wm-cache-stat wm-cache-stat-total">
-                  <span class="wm-cache-stat-label">Total Browser Cache</span>
-                  <span class="wm-cache-stat-value tabular-nums" id="cacheTotalSize">Calculating...</span>
+                  <h3 class="settings-panel-title">Preferences</h3>
+                  <p class="settings-panel-subtitle">
+                    Customize dashboard pagination, interface theme, and workspace actions.
+                  </p>
                 </div>
               </div>
 
-              <div class="wm-cache-actions">
-                <button type="button" class="btn btn-secondary btn-sm" id="clearCacheOnlyBtn">
-                  Clear Cache Only
-                </button>
-                <button type="button" class="btn btn-danger btn-sm" id="wipeAllDataBtn">
-                  Wipe All &amp; Sign Out
-                </button>
-              </div>
+              <!-- Grid Items Per Page -->
+              <section class="settings-card" aria-label="Grid Pagination Preference">
+                <div class="settings-pref-row">
+                  <div class="settings-pref-copy">
+                    <h4 class="settings-card-title">Grid Items Per Page</h4>
+                    <p class="settings-card-subtitle">
+                      Controls how many cards load initially and how many each "Load More" click appends.
+                    </p>
+                  </div>
+                  <div class="segmented-control" id="prefPageSizeGroup" role="group" aria-label="Items per page">
+                    <button type="button" class="segmented-btn tabular-nums" data-page-size="24" aria-pressed="false">24</button>
+                    <button type="button" class="segmented-btn tabular-nums is-active" data-page-size="48" aria-pressed="true">48</button>
+                    <button type="button" class="segmented-btn tabular-nums" data-page-size="96" aria-pressed="false">96</button>
+                  </div>
+                </div>
+              </section>
+
+              <!-- Appearance -->
+              <section class="settings-card" aria-label="Appearance Theme Preference">
+                <div class="settings-pref-row">
+                  <div class="settings-pref-copy">
+                    <h4 class="settings-card-title">Appearance</h4>
+                    <p class="settings-card-subtitle">
+                      Choose between Dark and Light interface themes. Synced automatically with the top header toggle.
+                    </p>
+                  </div>
+                  <div class="segmented-control" id="prefThemeGroup" role="group" aria-label="Theme preference">
+                    <button type="button" class="segmented-btn is-active" id="prefThemeDarkBtn" data-theme-choice="dark" aria-pressed="true">
+                      Dark Mode
+                    </button>
+                    <button type="button" class="segmented-btn" id="prefThemeLightBtn" data-theme-choice="light" aria-pressed="false">
+                      Light Mode
+                    </button>
+                  </div>
+                </div>
+              </section>
+
+              <!-- Quick Actions -->
+              <section class="settings-card" aria-label="Workspace Quick Actions">
+                <div class="settings-card-header">
+                  <div>
+                    <h4 class="settings-card-title">Quick Actions</h4>
+                    <p class="settings-card-subtitle">Jump directly to common library actions for the active workspace.</p>
+                  </div>
+                </div>
+                <div class="settings-quick-actions">
+                  <button type="button" class="btn btn-primary btn-sm" id="prefQuickAddBtn">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <line x1="12" y1="5" x2="12" y2="19"></line>
+                      <line x1="5" y1="12" x2="19" y2="12"></line>
+                    </svg>
+                    <span id="prefQuickAddLabel">Add New Item</span>
+                  </button>
+                  <button type="button" class="btn btn-secondary btn-sm" id="prefQuickSyncBtn">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <polyline points="23 4 23 10 17 10"></polyline>
+                      <polyline points="1 20 1 14 7 14"></polyline>
+                      <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path>
+                    </svg>
+                    <span>Force Sync Workspace</span>
+                  </button>
+                </div>
+              </section>
             </section>
           </div>
         </div>
@@ -1699,6 +1989,60 @@
             <span class="btn-spinner" aria-hidden="true" hidden></span>
             <span class="btn-label" id="confirmPermanentDeleteLabel">Delete Permanently</span>
           </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- =================================================================== -->
+    <!-- MODAL 4C: Emergency Auto-Delete Popup (30+ Days Grace Window ONLY)  -->
+    <!-- =================================================================== -->
+    <div
+      id="emergencyTrashModal"
+      class="modal-overlay modal-layer-emergency"
+      role="alertdialog"
+      aria-modal="true"
+      aria-labelledby="emergencyTrashTitle"
+      aria-describedby="emergencyTrashDesc"
+      hidden
+    >
+      <div class="modal-dialog emergency-trash-dialog">
+        <div class="emergency-trash-header">
+          <div class="emergency-trash-icon" aria-hidden="true">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path>
+              <line x1="12" y1="9" x2="12" y2="13"></line>
+              <line x1="12" y1="17" x2="12.01" y2="17"></line>
+            </svg>
+          </div>
+          <div class="emergency-trash-heading">
+            <h2 id="emergencyTrashTitle" class="emergency-trash-title">Urgent: Expired Recycle Bin Items</h2>
+            <p id="emergencyTrashDesc" class="emergency-trash-subtitle">
+              These items passed their 30-day retention window and are scheduled for permanent removal from GitHub.
+            </p>
+          </div>
+        </div>
+
+        <div class="emergency-trash-body">
+          <div class="emergency-countdown-strip">
+            <span class="emergency-countdown-label" id="emergencyTrashCountdownLabel">Permanent deletion in</span>
+            <span class="emergency-countdown-timer tabular-nums" id="emergencyTrashCountdown">60:00</span>
+          </div>
+
+          <ul class="emergency-trash-list" id="emergencyTrashList" aria-label="Expired Recycle Bin items"></ul>
+        </div>
+
+        <div class="emergency-trash-actions">
+          <button type="button" class="btn btn-primary" id="emergencyTrashReviewBtn">
+            Review &amp; Restore in Recycle Bin
+          </button>
+          <div class="emergency-trash-secondary-row">
+            <button type="button" class="btn btn-danger btn-sm" id="emergencyTrashPurgeBtn">
+              Delete Expired Now
+            </button>
+            <button type="button" class="btn btn-secondary btn-sm" id="emergencyTrashDismissBtn">
+              Remind Me Later
+            </button>
+          </div>
         </div>
       </div>
     </div>
