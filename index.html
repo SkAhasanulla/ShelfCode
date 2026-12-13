@@ -166,6 +166,16 @@
             <span id="navArchivesLabel">All Archives</span>
             <span class="nav-count tabular-nums" id="countArchives">0</span>
           </button>
+
+          <button type="button" class="nav-item" id="navGalleryBtn" data-view-filter="gallery" hidden>
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="3" y="3" width="18" height="18" rx="2" ry="2"></rect>
+              <circle cx="8.5" cy="8.5" r="1.5"></circle>
+              <polyline points="21 15 16 10 5 21"></polyline>
+            </svg>
+            <span id="navGalleryLabel">All Images</span>
+            <span class="nav-count tabular-nums" id="countGallery">0</span>
+          </button>
         </nav>
 
         <div class="sidebar-divider"></div>
@@ -322,13 +332,73 @@
                 </select>
               </div>
 
+              <div class="filter-select-wrap gallery-filter-wrap" id="galleryFormatWrap" hidden>
+                <label for="galleryFormatSelect" class="sr-only">Filter by Format</label>
+                <select id="galleryFormatSelect" class="select-input" aria-label="Filter by Format">
+                  <option value="all">All Formats</option>
+                  <option value="WEBP">WEBP</option>
+                  <option value="SVG">SVG</option>
+                  <option value="PNG">PNG</option>
+                  <option value="JPG">JPG</option>
+                  <option value="GIF">GIF</option>
+                  <option value="ICO">ICO</option>
+                </select>
+              </div>
+
+              <div class="filter-select-wrap gallery-filter-wrap" id="galleryOrientationWrap" hidden>
+                <label for="galleryOrientationSelect" class="sr-only">Filter by Orientation</label>
+                <select id="galleryOrientationSelect" class="select-input" aria-label="Filter by Orientation">
+                  <option value="all">All Orientations</option>
+                  <option value="Landscape">Landscape</option>
+                  <option value="Portrait">Portrait</option>
+                  <option value="Square">Square</option>
+                </select>
+              </div>
+
               <div class="sort-control">
                 <label for="sortSelect" class="sr-only">Sort items</label>
                 <select id="sortSelect" class="select-input" aria-label="Sort items">
                   <option value="newest">Newest first</option>
                   <option value="oldest">Oldest first</option>
                   <option value="title">Title (A–Z)</option>
+                  <option value="size-desc" id="sortSizeDescOpt" hidden>Largest size</option>
+                  <option value="size-asc" id="sortSizeAscOpt" hidden>Smallest size</option>
                 </select>
+              </div>
+
+              <div class="gallery-layout-toggle" id="galleryLayoutToggle" role="group" aria-label="Gallery layout" hidden>
+                <button
+                  type="button"
+                  class="gallery-layout-btn is-active"
+                  id="galleryLayoutMasonryBtn"
+                  data-gallery-layout="masonry"
+                  aria-pressed="true"
+                  title="Masonry layout (natural aspect ratios)"
+                >
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <rect x="3" y="3" width="7" height="10" rx="1"></rect>
+                    <rect x="14" y="3" width="7" height="6" rx="1"></rect>
+                    <rect x="14" y="13" width="7" height="8" rx="1"></rect>
+                    <rect x="3" y="17" width="7" height="4" rx="1"></rect>
+                  </svg>
+                  <span>Masonry</span>
+                </button>
+                <button
+                  type="button"
+                  class="gallery-layout-btn"
+                  id="galleryLayoutSquareBtn"
+                  data-gallery-layout="square"
+                  aria-pressed="false"
+                  title="Square grid (uniform 1:1 tiles)"
+                >
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <rect x="3" y="3" width="7" height="7" rx="1"></rect>
+                    <rect x="14" y="3" width="7" height="7" rx="1"></rect>
+                    <rect x="3" y="14" width="7" height="7" rx="1"></rect>
+                    <rect x="14" y="14" width="7" height="7" rx="1"></rect>
+                  </svg>
+                  <span>Square</span>
+                </button>
               </div>
             </div>
 
@@ -660,6 +730,7 @@
                           <option value="code-sections">Sections Only</option>
                           <option value="code-pages">Pages Only</option>
                           <option value="zip-vault">ZIP / Theme Vault (Up to 25 MB)</option>
+                          <option value="gallery">Image Gallery (Media Vault)</option>
                         </select>
                       </div>
                     </div>
@@ -702,6 +773,22 @@
                         value="main"
                       />
                       <p class="field-help">Defaults to <code>main</code> if left blank.</p>
+                    </div>
+
+                    <!-- Gallery-Only Optional Public CDN Base URL -->
+                    <div class="form-field" id="wsPublicCdnField" hidden>
+                      <label for="wsPublicCdnUrl" class="form-label">Public CDN Base URL <span class="optional-tag">(Optional)</span></label>
+                      <input
+                        type="url"
+                        id="wsPublicCdnUrl"
+                        name="publicCdnUrl"
+                        class="text-input"
+                        placeholder="https://cdn.example.com or https://cdn.jsdelivr.net/gh/user/repo@main"
+                        autocomplete="off"
+                      />
+                      <p class="field-help">
+                        Optional. Only set this if your repo is served via Cloudflare Pages, GitHub Pages, or jsDelivr. Unlocks <strong>Copy CDN URL</strong> &amp; <strong>Copy &lt;img&gt; Tag</strong> in the Image Inspector. Leave empty for private vaults.
+                      </p>
                     </div>
 
                     <!-- Single-Account Convenience: Reuse Saved PAT from Matching Owner -->
@@ -1444,11 +1531,12 @@
                   <span id="imagePreviewSub" class="image-preview-sub tabular-nums" hidden></span>
                   <div id="imagePreviewModeRow" class="image-preview-mode-row" hidden>
                     <span class="image-preview-mode-label">Mode:</span>
-                    <div class="image-mode-pills" id="imagePreviewModeGroup" role="group" aria-label="Image compression mode">
-                      <button type="button" class="image-mode-pill" data-preview-img-mode="standard" aria-pressed="false">Standard</button>
-                      <button type="button" class="image-mode-pill" data-preview-img-mode="smart" aria-pressed="false">Smart</button>
-                      <button type="button" class="image-mode-pill" data-preview-img-mode="original" aria-pressed="false">Original</button>
+                    <div class="compression-segmented-control" id="imagePreviewModeGroup" role="group" aria-label="Image compression mode">
+                      <button type="button" class="compression-segmented-btn" data-preview-img-mode="standard" aria-pressed="false">Standard</button>
+                      <button type="button" class="compression-segmented-btn" data-preview-img-mode="smart" aria-pressed="false">Smart</button>
+                      <button type="button" class="compression-segmented-btn" data-preview-img-mode="original" aria-pressed="false">Original</button>
                     </div>
+                    <span id="imagePreviewLockedBadge" class="image-mode-locked-pill" hidden>Preserved Original</span>
                     <span id="imagePreviewProcessing" class="image-preview-processing" hidden>Processing...</span>
                   </div>
                 </div>
@@ -1520,15 +1608,15 @@
               ></textarea>
             </div>
           </div>
-
-          <div class="modal-footer">
-            <button type="button" class="btn btn-secondary" data-close-modal="sectionFormModal">Cancel</button>
-            <button type="submit" class="btn btn-primary" id="submitSectionBtn">
-              <span class="btn-spinner" aria-hidden="true" hidden></span>
-              <span class="btn-label" id="submitSectionBtnLabel">Save &amp; Push to GitHub</span>
-            </button>
-          </div>
         </form>
+
+        <div class="modal-footer modal-footer-pinned">
+          <button type="button" class="btn btn-secondary" data-close-modal="sectionFormModal">Cancel</button>
+          <button type="submit" form="sectionForm" class="btn btn-primary" id="submitSectionBtn">
+            <span class="btn-spinner" aria-hidden="true" hidden></span>
+            <span class="btn-label" id="submitSectionBtnLabel">Save &amp; Push to GitHub</span>
+          </button>
+        </div>
       </div>
     </div>
 
@@ -2034,6 +2122,546 @@
               </div>
             </div>
           </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- =================================================================== -->
+    <!-- MODAL 2B: Gallery Image Upload (Single & Bulk) + Edit Modal         -->
+    <!-- =================================================================== -->
+    <div
+      id="galleryUploadModal"
+      class="modal-overlay modal-layer-form"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="galleryUploadModalTitle"
+      hidden
+    >
+      <div class="modal-dialog modal-lg gallery-upload-dialog">
+        <div class="modal-header">
+          <div>
+            <h2 id="galleryUploadModalTitle" class="modal-title">Add Images</h2>
+            <p id="galleryUploadModalSubtitle" class="modal-subtitle">
+              Upload single or multiple images into flat category folders under <code>gallery/</code>.
+            </p>
+          </div>
+          <button type="button" class="icon-btn" data-close-modal="galleryUploadModal" aria-label="Close image upload modal">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <line x1="18" y1="6" x2="6" y2="18"></line>
+              <line x1="6" y1="6" x2="18" y2="18"></line>
+            </svg>
+          </button>
+        </div>
+
+        <!-- Single / Bulk Mode Tabs (hidden when editing an existing image) -->
+        <div class="gallery-upload-tabs" id="galleryUploadTabs" role="tablist" aria-label="Upload mode">
+          <button
+            type="button"
+            class="gallery-upload-tab is-active"
+            id="galleryTabSingleBtn"
+            role="tab"
+            aria-selected="true"
+            aria-controls="gallerySinglePanel"
+          >
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="3" y="3" width="18" height="18" rx="2" ry="2"></rect>
+              <circle cx="8.5" cy="8.5" r="1.5"></circle>
+              <polyline points="21 15 16 10 5 21"></polyline>
+            </svg>
+            <span>Single Upload</span>
+          </button>
+          <button
+            type="button"
+            class="gallery-upload-tab"
+            id="galleryTabBulkBtn"
+            role="tab"
+            aria-selected="false"
+            aria-controls="galleryBulkPanel"
+          >
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+              <polyline points="17 8 12 3 7 8"></polyline>
+              <line x1="12" y1="3" x2="12" y2="15"></line>
+            </svg>
+            <span>Bulk Upload (Multi-File)</span>
+            <span class="gallery-tab-badge tabular-nums" id="galleryBulkTabCount" hidden>0</span>
+          </button>
+        </div>
+
+        <!-- TAB 1: Single Upload / Edit Form (2-Column Split) -->
+        <form id="gallerySingleForm" class="modal-form gallery-split-form" novalidate>
+          <input type="hidden" id="editingGalleryItemId" value="" />
+          <div class="gallery-split-grid" id="gallerySinglePanel">
+            <!-- Left Column: Visual Upload, Live Preview & Compression Controls -->
+            <div class="gallery-split-pane gallery-split-left gallery-single-left">
+              <div class="form-field">
+                <div class="form-label-row">
+                  <label for="gallerySingleFileInput" class="form-label">Image File <span class="req" id="galleryFileReqMark">*</span></label>
+                  <span class="field-hint-inline">Max 25 MB · <kbd>Ctrl+V</kbd></span>
+                </div>
+
+                <div class="upload-dropzone gallery-dropzone gallery-dropzone-compact" id="gallerySingleDropzone">
+                  <input
+                    type="file"
+                    id="gallerySingleFileInput"
+                    class="upload-file-input"
+                    accept=".png,.jpg,.jpeg,.webp,.svg,.gif,.ico,image/png,image/jpeg,image/webp,image/svg+xml,image/gif,image/x-icon,image/vnd.microsoft.icon"
+                  />
+                  <div class="upload-dropzone-content">
+                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+                      <polyline points="17 8 12 3 7 8"></polyline>
+                      <line x1="12" y1="3" x2="12" y2="15"></line>
+                    </svg>
+                    <span id="gallerySingleDropzoneLabel">Click, drag &amp; drop, or press Ctrl+V to select an image</span>
+                  </div>
+                </div>
+                <p class="field-help">Supports PNG, JPG, WEBP, SVG, GIF, and ICO.</p>
+              </div>
+
+              <!-- Spacious Checkerboard Preview Card + Mode Switcher -->
+              <div id="gallerySinglePreviewBox" class="gallery-upload-preview-card gallery-single-preview-card" hidden>
+                <div class="gallery-upload-preview-thumb gallery-single-preview-stage bg-checker">
+                  <img id="gallerySinglePreviewImg" src="" alt="Selected gallery image preview" />
+                </div>
+                <div class="gallery-upload-preview-info">
+                  <div class="gallery-upload-preview-head">
+                    <span id="gallerySinglePreviewName" class="image-preview-name"></span>
+                    <button type="button" class="btn btn-ghost btn-xs" id="galleryClearSingleFileBtn">Replace / Clear</button>
+                  </div>
+                  <div id="gallerySinglePreviewMeta" class="gallery-upload-preview-meta tabular-nums"></div>
+
+                  <!-- Live Compression Mode Switcher (Standard | Smart | Original) -->
+                  <div id="gallerySingleModeSwitcher" class="image-mode-inline-switcher" hidden>
+                    <span class="image-mode-inline-label">Mode:</span>
+                    <div class="compression-segmented-control" role="group" aria-label="Compression mode for this upload">
+                      <button type="button" class="compression-segmented-btn" data-gallery-single-mode="standard" aria-pressed="false">Standard</button>
+                      <button type="button" class="compression-segmented-btn" data-gallery-single-mode="smart" aria-pressed="false">Smart</button>
+                      <button type="button" class="compression-segmented-btn" data-gallery-single-mode="original" aria-pressed="false">Original</button>
+                    </div>
+                    <!-- Format-Locked Badge (SVG, ICO, GIF, Animated WebP) -->
+                    <span id="gallerySingleLockedPill" class="image-mode-locked-pill" hidden>Preserved Original</span>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Target Path Preview Pill -->
+              <div class="target-folder-bar gallery-target-path-box">
+                <span class="target-folder-label">GitHub Path</span>
+                <code id="galleryTargetPathPreview" class="target-folder-path">gallery/uncategorized/image.webp</code>
+              </div>
+            </div>
+
+            <!-- Right Column: Cleanly Stacked Metadata Form -->
+            <div class="gallery-split-pane gallery-split-right gallery-single-right">
+              <div class="form-field">
+                <label for="galleryTitleInput" class="form-label">Title <span class="req">*</span></label>
+                <input
+                  type="text"
+                  id="galleryTitleInput"
+                  class="text-input"
+                  placeholder="e.g. Hero Abstract Mesh"
+                  autocomplete="off"
+                  required
+                />
+              </div>
+
+              <div class="form-field">
+                <label for="galleryCategorySelect" class="form-label">Category</label>
+                <select id="galleryCategorySelect" class="select-input select-input-form"></select>
+                <div id="galleryCustomCategoryBox" class="custom-category-box" hidden>
+                  <input
+                    type="text"
+                    id="galleryCustomCategoryInput"
+                    class="text-input"
+                    placeholder="New category name (e.g. Brand Icons)"
+                    autocomplete="off"
+                  />
+                  <button type="button" class="btn btn-primary btn-sm" id="galleryAddCustomCategoryBtn">Add</button>
+                  <button type="button" class="btn btn-ghost btn-sm" id="galleryCancelCustomCategoryBtn">Cancel</button>
+                </div>
+              </div>
+
+              <!-- Reusable Tag Chip Autocomplete Combobox -->
+              <div class="form-field">
+                <label for="galleryTagsInput" class="form-label">Tags</label>
+                <div class="tag-combobox" id="galleryTagCombobox">
+                  <div class="tag-combobox-control" id="galleryTagComboboxControl">
+                    <div class="tag-chips-list" id="galleryTagChipsList"></div>
+                    <input
+                      type="text"
+                      id="galleryTagsInput"
+                      name="shelfcode_gallery_tag_search_x9"
+                      class="tag-combobox-input"
+                      placeholder="Type a tag and press Enter or comma..."
+                      autocomplete="off"
+                      autocorrect="off"
+                      autocapitalize="off"
+                      spellcheck="false"
+                      role="combobox"
+                      aria-autocomplete="list"
+                      aria-expanded="false"
+                      aria-controls="galleryTagComboboxMenu"
+                      aria-haspopup="listbox"
+                    />
+                  </div>
+                  <div class="tag-combobox-menu" id="galleryTagComboboxMenu" role="listbox" hidden></div>
+                </div>
+                <p class="field-help">Press <kbd>Enter</kbd> or <kbd>,</kbd> to add tags or pick workspace suggestions.</p>
+              </div>
+
+              <div class="form-field">
+                <label for="galleryAltTextInput" class="form-label">Alt Text <span class="optional-tag">(Optional)</span></label>
+                <input
+                  type="text"
+                  id="galleryAltTextInput"
+                  class="text-input"
+                  placeholder="Accessible description used for search and Copy <img> Tag"
+                  autocomplete="off"
+                />
+              </div>
+
+              <div class="form-field">
+                <label for="galleryNotesInput" class="form-label">Notes / Attribution <span class="optional-tag">(Optional)</span></label>
+                <textarea
+                  id="galleryNotesInput"
+                  class="text-input gallery-notes-textarea"
+                  rows="3"
+                  placeholder="License info, source link, usage notes..."
+                ></textarea>
+              </div>
+            </div>
+          </div>
+        </form>
+
+        <!-- TAB 2: Bulk Multi-File Upload Form (2-Column Split) -->
+        <form id="galleryBulkForm" class="modal-form gallery-split-form" hidden novalidate>
+          <div class="gallery-split-grid" id="galleryBulkPanel">
+            <!-- Left Column: Upload Controls & Shared Metadata -->
+            <div class="gallery-split-pane gallery-split-left gallery-bulk-controls-pane">
+              <!-- Multi-File Dropzone -->
+              <div class="form-field">
+                <div class="form-label-row">
+                  <label for="galleryBulkFileInput" class="form-label">Add Multiple Images</label>
+                  <span class="field-hint-inline">Max 25 MB/file · <kbd>Ctrl+V</kbd></span>
+                </div>
+                <div class="upload-dropzone gallery-dropzone gallery-dropzone-compact" id="galleryBulkDropzone">
+                  <input
+                    type="file"
+                    id="galleryBulkFileInput"
+                    class="upload-file-input"
+                    multiple
+                    accept=".png,.jpg,.jpeg,.webp,.svg,.gif,.ico,image/png,image/jpeg,image/webp,image/svg+xml,image/gif,image/x-icon,image/vnd.microsoft.icon"
+                  />
+                  <div class="upload-dropzone-content">
+                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+                      <polyline points="17 8 12 3 7 8"></polyline>
+                      <line x1="12" y1="3" x2="12" y2="15"></line>
+                    </svg>
+                    <span id="galleryBulkDropzoneLabel">Click, drag &amp; drop multiple images, or press Ctrl+V repeatedly to append screenshots</span>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Shared Category -->
+              <div class="form-field">
+                <label for="galleryBulkCategorySelect" class="form-label">Shared Category</label>
+                <select id="galleryBulkCategorySelect" class="select-input select-input-form"></select>
+                <div id="galleryBulkCustomCategoryBox" class="custom-category-box" hidden>
+                  <input
+                    type="text"
+                    id="galleryBulkCustomCategoryInput"
+                    class="text-input"
+                    placeholder="New category name..."
+                    autocomplete="off"
+                  />
+                  <button type="button" class="btn btn-primary btn-sm" id="galleryBulkAddCustomCategoryBtn">Add</button>
+                  <button type="button" class="btn btn-ghost btn-sm" id="galleryBulkCancelCustomCategoryBtn">Cancel</button>
+                </div>
+              </div>
+
+              <!-- Batch Compression Mode -->
+              <div class="form-field">
+                <label class="form-label">Batch Compression Mode</label>
+                <div class="segmented-control gallery-bulk-mode-group" id="galleryBulkModeGroup" role="group" aria-label="Batch compression mode">
+                  <button type="button" class="segmented-btn is-active" data-gallery-bulk-mode="standard" aria-pressed="true">Standard</button>
+                  <button type="button" class="segmented-btn" data-gallery-bulk-mode="smart" aria-pressed="false">Smart</button>
+                  <button type="button" class="segmented-btn" data-gallery-bulk-mode="original" aria-pressed="false">Original</button>
+                </div>
+                <p class="field-help">SVG, ICO, GIF &amp; animated WebP always preserve their original file.</p>
+              </div>
+
+              <!-- Shared Tags Combobox -->
+              <div class="form-field">
+                <label for="galleryBulkTagsInput" class="form-label">Shared Tags <span class="optional-tag">(Applied to all queued images)</span></label>
+                <div class="tag-combobox" id="galleryBulkTagCombobox">
+                  <div class="tag-combobox-control" id="galleryBulkTagComboboxControl">
+                    <div class="tag-chips-list" id="galleryBulkTagChipsList"></div>
+                    <input
+                      type="text"
+                      id="galleryBulkTagsInput"
+                      name="shelfcode_gallery_bulk_tags_x9"
+                      class="tag-combobox-input"
+                      placeholder="Add shared tags (Enter or comma)..."
+                      autocomplete="off"
+                      autocorrect="off"
+                      autocapitalize="off"
+                      spellcheck="false"
+                      role="combobox"
+                      aria-autocomplete="list"
+                      aria-expanded="false"
+                      aria-controls="galleryBulkTagComboboxMenu"
+                      aria-haspopup="listbox"
+                    />
+                  </div>
+                  <div class="tag-combobox-menu" id="galleryBulkTagComboboxMenu" role="listbox" hidden></div>
+                </div>
+                <p class="field-help">Press <kbd>Enter</kbd> or <kbd>,</kbd> to apply shared tags to every queued image.</p>
+              </div>
+            </div>
+
+            <!-- Right Column: Dedicated Full-Height Independently Scrollable Queue Panel -->
+            <div class="gallery-bulk-queue-pane" id="galleryBulkQueueSection">
+              <!-- Sticky Queue Header -->
+              <div class="bulk-queue-sticky-header">
+                <div class="bulk-queue-header-bar">
+                  <span id="galleryBulkQueueSummary" class="bulk-queue-summary tabular-nums">0 images queued</span>
+                  <button type="button" class="btn btn-ghost btn-xs" id="galleryBulkClearQueueBtn" hidden>Clear Queue</button>
+                </div>
+
+                <!-- Live Upload Progress Bar (inside sticky right-pane header during upload) -->
+                <div id="galleryBulkProgressBox" class="bulk-progress-box" hidden>
+                  <div class="bulk-progress-header">
+                    <span id="galleryBulkProgressText" class="bulk-progress-text">Preparing upload...</span>
+                    <span id="galleryBulkProgressPct" class="bulk-progress-pct tabular-nums">0%</span>
+                  </div>
+                  <div class="bulk-progress-track">
+                    <div id="galleryBulkProgressFill" class="bulk-progress-fill" style="width: 0%"></div>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Centered Empty State (shown when 0 images queued) -->
+              <div id="galleryBulkEmptyState" class="bulk-queue-empty">
+                <div class="bulk-queue-empty-icon" aria-hidden="true">
+                  <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+                    <rect x="3" y="3" width="18" height="18" rx="2" ry="2"></rect>
+                    <circle cx="8.5" cy="8.5" r="1.5"></circle>
+                    <polyline points="21 15 16 10 5 21"></polyline>
+                  </svg>
+                </div>
+                <p class="bulk-queue-empty-title">No images queued yet</p>
+                <p class="bulk-queue-empty-text">
+                  Drop files or press <kbd>Ctrl+V</kbd> on the left to inspect size, resolution &amp; compression details here.
+                </p>
+              </div>
+
+              <!-- Independently Scrollable Queue List -->
+              <div id="galleryBulkQueueList" class="bulk-queue-list" hidden></div>
+            </div>
+          </div>
+        </form>
+
+        <!-- Pinned Modal Footer (always visible outside scrolling body) -->
+        <div class="modal-footer modal-footer-pinned" id="galleryUploadFooter">
+          <button type="button" class="btn btn-secondary" data-close-modal="galleryUploadModal">Cancel</button>
+          <button type="submit" form="gallerySingleForm" class="btn btn-primary" id="gallerySubmitSingleBtn">
+            <span class="btn-spinner" aria-hidden="true" hidden></span>
+            <span class="btn-label" id="gallerySubmitSingleLabel">Upload &amp; Push to GitHub</span>
+          </button>
+          <button type="submit" form="galleryBulkForm" class="btn btn-primary" id="gallerySubmitBulkBtn" hidden disabled>
+            <span class="btn-spinner" aria-hidden="true" hidden></span>
+            <span class="btn-label" id="gallerySubmitBulkLabel">Upload All to GitHub</span>
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- =================================================================== -->
+    <!-- MODAL 3B: Gallery Image Inspector Modal (z-index: 1000)             -->
+    <!-- =================================================================== -->
+    <div
+      id="galleryInspectorModal"
+      class="modal-overlay modal-layer-view"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="inspectorTitle"
+      hidden
+    >
+      <div class="modal-dialog modal-xl gallery-inspector-dialog" id="galleryInspectorDialog">
+        <div class="modal-header viewer-header">
+          <div class="viewer-heading">
+            <div class="viewer-title-row">
+              <span id="inspectorFormatBadge" class="item-badge item-badge-gallery">WEBP</span>
+              <span id="inspectorCategoryBadge" class="item-badge item-badge-category">Uncategorized</span>
+              <span id="inspectorTrashBadge" class="item-badge item-badge-binned" hidden>Recycle Bin</span>
+              <h2 id="inspectorTitle" class="modal-title">Image Details</h2>
+            </div>
+            <div id="inspectorSubtitle" class="viewer-submeta tabular-nums"></div>
+          </div>
+
+          <div class="viewer-header-actions">
+            <button
+              type="button"
+              class="btn btn-secondary btn-sm"
+              id="inspectorFullscreenBtn"
+              aria-pressed="false"
+              title="Toggle fullscreen view"
+            >
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polyline points="15 3 21 3 21 9"></polyline>
+                <polyline points="9 21 3 21 3 15"></polyline>
+                <line x1="21" y1="3" x2="14" y2="10"></line>
+                <line x1="3" y1="21" x2="10" y2="14"></line>
+              </svg>
+              <span id="inspectorFullscreenLabel">Fullscreen</span>
+            </button>
+
+            <button type="button" class="btn btn-secondary btn-sm" id="inspectorEditBtn">Edit</button>
+            <button type="button" class="btn btn-danger-ghost btn-sm" id="inspectorDeleteBtn">Delete</button>
+
+            <!-- Read-Only Recycle Bin Actions -->
+            <button type="button" class="btn btn-primary btn-sm" id="inspectorRestoreBtn" hidden>Restore</button>
+            <button type="button" class="btn btn-danger btn-sm" id="inspectorPermDeleteBtn" hidden>Delete Permanently</button>
+
+            <button type="button" class="icon-btn" data-close-modal="galleryInspectorModal" aria-label="Close image inspector">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <line x1="18" y1="6" x2="6" y2="18"></line>
+                <line x1="6" y1="6" x2="18" y2="18"></line>
+              </svg>
+            </button>
+          </div>
+        </div>
+
+        <div class="gallery-inspector-body">
+          <!-- Left / Main Visual Stage -->
+          <div class="inspector-stage bg-checker" id="inspectorStage">
+            <div class="inspector-stage-scroll" id="inspectorStageScroll">
+              <div id="inspectorStageLoading" class="inspector-stage-loading" hidden>
+                <span class="inline-spinner" aria-hidden="true"></span>
+                <span>Loading full-resolution image...</span>
+              </div>
+              <img id="inspectorImage" class="inspector-image" src="" alt="" referrerpolicy="no-referrer" />
+            </div>
+
+            <!-- Floating Bottom Controls: Canvas Background Switcher + Zoom Toggle -->
+            <div class="inspector-stage-controls">
+              <div class="inspector-bg-switcher" role="group" aria-label="Canvas background">
+                <button type="button" class="inspector-bg-btn is-active" data-inspector-bg="checker" aria-pressed="true" title="Transparency checkerboard">Checker</button>
+                <button type="button" class="inspector-bg-btn" data-inspector-bg="dark" aria-pressed="false" title="Solid dark background">Dark</button>
+                <button type="button" class="inspector-bg-btn" data-inspector-bg="light" aria-pressed="false" title="Solid light background">Light</button>
+              </div>
+              <button type="button" class="inspector-zoom-btn" id="inspectorZoomBtn" aria-pressed="false" title="Toggle 100% actual size zoom">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <circle cx="11" cy="11" r="8"></circle>
+                  <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+                  <line x1="11" y1="8" x2="11" y2="14"></line>
+                  <line x1="8" y1="11" x2="14" y2="11"></line>
+                </svg>
+                <span id="inspectorZoomLabel">Zoom 100%</span>
+              </button>
+            </div>
+          </div>
+
+          <!-- Right Details & Actions Sidebar -->
+          <aside class="inspector-sidebar" aria-label="Image details and actions">
+            <!-- Quick Action Buttons -->
+            <div class="inspector-actions-section">
+              <div class="inspector-actions-grid">
+                <button type="button" class="btn btn-primary btn-sm" id="inspectorDownloadBtn">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+                    <polyline points="7 10 12 15 17 10"></polyline>
+                    <line x1="12" y1="15" x2="12" y2="3"></line>
+                  </svg>
+                  <span>Download</span>
+                </button>
+                <button type="button" class="btn btn-secondary btn-sm" id="inspectorCopyImageBtn">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
+                    <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
+                  </svg>
+                  <span>Copy Image</span>
+                </button>
+                <button type="button" class="btn btn-secondary btn-sm inspector-action-full" id="inspectorCopySvgBtn" hidden>
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <polyline points="16 18 22 12 16 6"></polyline>
+                    <polyline points="8 6 2 12 8 18"></polyline>
+                  </svg>
+                  <span>Copy SVG Code</span>
+                </button>
+              </div>
+
+              <!-- Conditional Public CDN Actions (ONLY when workspace has valid publicCdnUrl) -->
+              <div class="inspector-cdn-actions" id="inspectorCdnActions" hidden>
+                <div class="inspector-section-label">Public CDN</div>
+                <div class="inspector-actions-grid">
+                  <button type="button" class="btn btn-secondary btn-sm" id="inspectorCopyCdnUrlBtn">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"></path>
+                      <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"></path>
+                    </svg>
+                    <span>Copy CDN URL</span>
+                  </button>
+                  <button type="button" class="btn btn-secondary btn-sm" id="inspectorCopyImgTagBtn">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <polyline points="16 18 22 12 16 6"></polyline>
+                      <polyline points="8 6 2 12 8 18"></polyline>
+                    </svg>
+                    <span>Copy &lt;img&gt; Tag</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <!-- Metadata Specifications Grid -->
+            <div class="inspector-meta-grid">
+              <div class="inspector-meta-item">
+                <span class="inspector-meta-label">Format</span>
+                <span class="inspector-meta-value" id="inspectorMetaFormat">—</span>
+              </div>
+              <div class="inspector-meta-item">
+                <span class="inspector-meta-label">Dimensions</span>
+                <span class="inspector-meta-value tabular-nums" id="inspectorMetaDimensions">—</span>
+              </div>
+              <div class="inspector-meta-item">
+                <span class="inspector-meta-label">Orientation</span>
+                <span class="inspector-meta-value" id="inspectorMetaOrientation">—</span>
+              </div>
+              <div class="inspector-meta-item">
+                <span class="inspector-meta-label">File Size</span>
+                <span class="inspector-meta-value tabular-nums" id="inspectorMetaSize">—</span>
+              </div>
+            </div>
+
+            <!-- GitHub Path with 1-Click Copy -->
+            <div class="inspector-detail-block">
+              <div class="inspector-detail-head">
+                <span class="inspector-section-label">GitHub Path</span>
+                <button type="button" class="text-btn" id="inspectorCopyPathBtn">Copy Path</button>
+              </div>
+              <code class="inspector-path-code" id="inspectorRepoPath">—</code>
+            </div>
+
+            <!-- Alt Text -->
+            <div class="inspector-detail-block" id="inspectorAltBlock" hidden>
+              <span class="inspector-section-label">Alt Text</span>
+              <p class="inspector-text-value" id="inspectorAltText"></p>
+            </div>
+
+            <!-- Tags -->
+            <div class="inspector-detail-block" id="inspectorTagsBlock" hidden>
+              <span class="inspector-section-label">Tags</span>
+              <div class="inspector-tags-list" id="inspectorTagsList"></div>
+            </div>
+
+            <!-- Notes -->
+            <div class="inspector-detail-block" id="inspectorNotesBlock" hidden>
+              <span class="inspector-section-label">Notes</span>
+              <p class="inspector-text-value inspector-notes-value" id="inspectorNotesText"></p>
+            </div>
+          </aside>
         </div>
       </div>
     </div>

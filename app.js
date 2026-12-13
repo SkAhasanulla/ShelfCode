@@ -11,6 +11,7 @@ const VIEW_STORAGE_KEY = 'shelfcode_active_view';
 const THEME_STORAGE_KEY = 'shelfcode_theme';
 const PAGE_SIZE_STORAGE_KEY = 'shelfcode_page_size';
 const IMAGE_COMPRESSION_PREFS_STORAGE_KEY = 'shelfcode_image_compression_prefs';
+const GALLERY_LAYOUT_STORAGE_KEY = 'shelfcode_gallery_layout';
 const VALID_PAGE_SIZES = [24, 48, 96];
 const DEFAULT_PAGE_SIZE = 48;
 const CACHE_PREFIX = 'shelfcode_cache::';
@@ -25,6 +26,7 @@ const BIN_GRACE_STORAGE_PREFIX = 'shelfcode_bin_grace_';
 const GITHUB_API_BASE = 'https://api.github.com';
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024; // 10 MB
 const MAX_ZIP_BYTES = 25 * 1024 * 1024; // 25 MB (26214400 bytes)
+const MAX_GALLERY_IMAGE_BYTES = 25 * 1024 * 1024; // 25 MB per gallery image
 const REPO_SIZE_TARGET_KB = 1.5 * 1024 * 1024; // 1.5 GB soft target in KB (1572864)
 const REPO_SIZE_WARN_KB = 700 * 1024; // 700 MB in KB
 const REPO_SIZE_DANGER_KB = Math.round(1.2 * 1024 * 1024); // 1.2 GB in KB
@@ -81,6 +83,15 @@ const WORKSPACE_MODES = {
     addLabel: 'Add Archive',
     navAddLabel: 'New Archive',
   },
+  gallery: {
+    key: 'gallery',
+    label: 'Image Gallery (Media Vault)',
+    badgeLabel: 'Gallery',
+    allowedTypes: ['gallery'],
+    defaultView: 'gallery',
+    addLabel: 'Add Images',
+    navAddLabel: 'Add Images',
+  },
 };
 
 /**
@@ -134,6 +145,22 @@ const INDEX_TYPES = {
       'Blogger Theme',
       'Script / Tool Pack',
       'UI Kit / Assets',
+    ],
+  },
+  gallery: {
+    key: 'gallery',
+    label: 'Image',
+    pluralLabel: 'Images',
+    folderRoot: 'gallery',
+    indexPath: 'gallery/index.json',
+    defaultCategories: [
+      'Icons & SVG',
+      'Logos',
+      'Banners & Hero',
+      'Backgrounds',
+      'Illustrations',
+      'UI Mockups',
+      'Photos',
     ],
   },
 };
@@ -230,6 +257,28 @@ function savePageSize(size) {
   return valid;
 }
 
+function loadSavedGalleryLayout() {
+  try {
+    const saved = localStorage.getItem(GALLERY_LAYOUT_STORAGE_KEY);
+    if (saved === 'square' || saved === 'masonry') {
+      return saved;
+    }
+  } catch {
+    // Ignore storage errors
+  }
+  return 'masonry';
+}
+
+function saveGalleryLayout(layout) {
+  const valid = layout === 'square' ? 'square' : 'masonry';
+  try {
+    localStorage.setItem(GALLERY_LAYOUT_STORAGE_KEY, valid);
+  } catch {
+    // Ignore storage errors
+  }
+  return valid;
+}
+
 /* ============================================================================
    Application State
    ============================================================================ */
@@ -277,14 +326,37 @@ const state = {
   syncStatus: 'idle', // 'idle' | 'cached' | 'syncing' | 'synced' | 'error'
 
   // Filters, Sorting & Pagination
-  activeView: loadSavedView(), // 'all' | 'section' | 'page' | 'archive'
+  activeView: loadSavedView(), // 'all' | 'section' | 'page' | 'archive' | 'gallery'
   activeSettingsTab: 'workspaces', // 'workspaces' | 'recycle-bin' | 'storage' | 'preferences'
   activeCategory: 'all',
   searchQuery: '',
   activeTag: null,
   sortBy: 'newest',
+  galleryFormat: 'all',
+  galleryOrientation: 'all',
+  galleryLayout: loadSavedGalleryLayout(), // 'masonry' | 'square'
   pageSize: INITIAL_PAGE_SIZE,
   visibleCount: INITIAL_PAGE_SIZE,
+
+  // Gallery Inspector & Upload Modal State
+  inspectingGalleryItemId: null,
+  inspectingGalleryIsTrash: false,
+  inspectorBgMode: 'checker', // 'checker' | 'dark' | 'light'
+  inspectorZoomed: false,
+  inspectorFullscreen: false,
+  inspectorImageUrl: '',
+  inspectorImageBlob: null,
+  galleryUploadTab: 'single', // 'single' | 'bulk'
+  gallerySingleRawFile: null,
+  gallerySingleMode: 'standard',
+  gallerySingleLockedReason: '',
+  gallerySingleAsset: null, // { blob, objectUrl, filename, format, mimeType, width, height, orientation, originalSize, finalSize, modeUsed, statusNote }
+  gallerySingleSeq: 0,
+  gallerySingleLastCategory: DEFAULT_CATEGORY,
+  galleryBulkMode: 'standard',
+  galleryBulkLastCategory: DEFAULT_CATEGORY,
+  galleryBulkQueue: [], // Array<{ id, rawFile, title, lockedReason, modeUsed, asset, status, error }>
+  galleryBulkSeq: 0,
 
   // Viewer Modal & Live Preview
   viewingItemId: null,
@@ -374,10 +446,13 @@ const dom = {
   navPagesLabel: document.getElementById('navPagesLabel'),
   navArchivesBtn: document.getElementById('navArchivesBtn'),
   navArchivesLabel: document.getElementById('navArchivesLabel'),
+  navGalleryBtn: document.getElementById('navGalleryBtn'),
+  navGalleryLabel: document.getElementById('navGalleryLabel'),
   countAllItems: document.getElementById('countAllItems'),
   countSections: document.getElementById('countSections'),
   countPages: document.getElementById('countPages'),
   countArchives: document.getElementById('countArchives'),
+  countGallery: document.getElementById('countGallery'),
 
   sidebarTagList: document.getElementById('sidebarTagList'),
   clearTagFilterBtn: document.getElementById('clearTagFilterBtn'),
@@ -410,7 +485,16 @@ const dom = {
   searchInput: document.getElementById('searchInput'),
   clearSearchBtn: document.getElementById('clearSearchBtn'),
   categoryFilterSelect: document.getElementById('categoryFilterSelect'),
+  galleryFormatWrap: document.getElementById('galleryFormatWrap'),
+  galleryFormatSelect: document.getElementById('galleryFormatSelect'),
+  galleryOrientationWrap: document.getElementById('galleryOrientationWrap'),
+  galleryOrientationSelect: document.getElementById('galleryOrientationSelect'),
   sortSelect: document.getElementById('sortSelect'),
+  sortSizeDescOpt: document.getElementById('sortSizeDescOpt'),
+  sortSizeAscOpt: document.getElementById('sortSizeAscOpt'),
+  galleryLayoutToggle: document.getElementById('galleryLayoutToggle'),
+  galleryLayoutMasonryBtn: document.getElementById('galleryLayoutMasonryBtn'),
+  galleryLayoutSquareBtn: document.getElementById('galleryLayoutSquareBtn'),
   tagFilterBar: document.getElementById('tagFilterBar'),
 
   errorBanner: document.getElementById('errorBanner'),
@@ -522,6 +606,8 @@ const dom = {
   ghOwner: document.getElementById('ghOwner'),
   ghRepo: document.getElementById('ghRepo'),
   ghBranch: document.getElementById('ghBranch'),
+  wsPublicCdnField: document.getElementById('wsPublicCdnField'),
+  wsPublicCdnUrl: document.getElementById('wsPublicCdnUrl'),
   reusePatBox: document.getElementById('reusePatBox'),
   reusePatCheckbox: document.getElementById('reusePatCheckbox'),
   reusePatLabel: document.getElementById('reusePatLabel'),
@@ -532,6 +618,109 @@ const dom = {
   clearSettingsBtn: document.getElementById('clearSettingsBtn'),
   saveSettingsBtn: document.getElementById('saveSettingsBtn'),
   connectionTestResult: document.getElementById('connectionTestResult'),
+
+  // Gallery Upload & Edit Modal
+  galleryUploadModal: document.getElementById('galleryUploadModal'),
+  galleryUploadModalTitle: document.getElementById('galleryUploadModalTitle'),
+  galleryUploadModalSubtitle: document.getElementById('galleryUploadModalSubtitle'),
+  galleryUploadTabs: document.getElementById('galleryUploadTabs'),
+  galleryTabSingleBtn: document.getElementById('galleryTabSingleBtn'),
+  galleryTabBulkBtn: document.getElementById('galleryTabBulkBtn'),
+  galleryBulkTabCount: document.getElementById('galleryBulkTabCount'),
+  gallerySingleForm: document.getElementById('gallerySingleForm'),
+  editingGalleryItemId: document.getElementById('editingGalleryItemId'),
+  galleryFileReqMark: document.getElementById('galleryFileReqMark'),
+  gallerySingleDropzone: document.getElementById('gallerySingleDropzone'),
+  gallerySingleFileInput: document.getElementById('gallerySingleFileInput'),
+  gallerySingleDropzoneLabel: document.getElementById('gallerySingleDropzoneLabel'),
+  gallerySinglePreviewBox: document.getElementById('gallerySinglePreviewBox'),
+  gallerySinglePreviewImg: document.getElementById('gallerySinglePreviewImg'),
+  gallerySinglePreviewName: document.getElementById('gallerySinglePreviewName'),
+  galleryClearSingleFileBtn: document.getElementById('galleryClearSingleFileBtn'),
+  gallerySinglePreviewMeta: document.getElementById('gallerySinglePreviewMeta'),
+  gallerySingleLockedPill: document.getElementById('gallerySingleLockedPill'),
+  gallerySingleModeSwitcher: document.getElementById('gallerySingleModeSwitcher'),
+  galleryTargetPathPreview: document.getElementById('galleryTargetPathPreview'),
+  galleryTitleInput: document.getElementById('galleryTitleInput'),
+  galleryCategorySelect: document.getElementById('galleryCategorySelect'),
+  galleryCustomCategoryBox: document.getElementById('galleryCustomCategoryBox'),
+  galleryCustomCategoryInput: document.getElementById('galleryCustomCategoryInput'),
+  galleryAddCustomCategoryBtn: document.getElementById('galleryAddCustomCategoryBtn'),
+  galleryCancelCustomCategoryBtn: document.getElementById('galleryCancelCustomCategoryBtn'),
+  galleryTagCombobox: document.getElementById('galleryTagCombobox'),
+  galleryTagComboboxControl: document.getElementById('galleryTagComboboxControl'),
+  galleryTagChipsList: document.getElementById('galleryTagChipsList'),
+  galleryTagsInput: document.getElementById('galleryTagsInput'),
+  galleryTagComboboxMenu: document.getElementById('galleryTagComboboxMenu'),
+  galleryAltTextInput: document.getElementById('galleryAltTextInput'),
+  galleryNotesInput: document.getElementById('galleryNotesInput'),
+  gallerySubmitSingleBtn: document.getElementById('gallerySubmitSingleBtn'),
+  gallerySubmitSingleLabel: document.getElementById('gallerySubmitSingleLabel'),
+  galleryBulkForm: document.getElementById('galleryBulkForm'),
+  galleryBulkCategorySelect: document.getElementById('galleryBulkCategorySelect'),
+  galleryBulkCustomCategoryBox: document.getElementById('galleryBulkCustomCategoryBox'),
+  galleryBulkCustomCategoryInput: document.getElementById('galleryBulkCustomCategoryInput'),
+  galleryBulkAddCustomCategoryBtn: document.getElementById('galleryBulkAddCustomCategoryBtn'),
+  galleryBulkCancelCustomCategoryBtn: document.getElementById('galleryBulkCancelCustomCategoryBtn'),
+  galleryBulkModeGroup: document.getElementById('galleryBulkModeGroup'),
+  galleryBulkTagCombobox: document.getElementById('galleryBulkTagCombobox'),
+  galleryBulkTagComboboxControl: document.getElementById('galleryBulkTagComboboxControl'),
+  galleryBulkTagChipsList: document.getElementById('galleryBulkTagChipsList'),
+  galleryBulkTagsInput: document.getElementById('galleryBulkTagsInput'),
+  galleryBulkTagComboboxMenu: document.getElementById('galleryBulkTagComboboxMenu'),
+  galleryBulkDropzone: document.getElementById('galleryBulkDropzone'),
+  galleryBulkFileInput: document.getElementById('galleryBulkFileInput'),
+  galleryBulkDropzoneLabel: document.getElementById('galleryBulkDropzoneLabel'),
+  galleryBulkQueueSection: document.getElementById('galleryBulkQueueSection'),
+  galleryBulkQueueSummary: document.getElementById('galleryBulkQueueSummary'),
+  galleryBulkClearQueueBtn: document.getElementById('galleryBulkClearQueueBtn'),
+  galleryBulkEmptyState: document.getElementById('galleryBulkEmptyState'),
+  galleryBulkQueueList: document.getElementById('galleryBulkQueueList'),
+  galleryBulkProgressBox: document.getElementById('galleryBulkProgressBox'),
+  galleryBulkProgressText: document.getElementById('galleryBulkProgressText'),
+  galleryBulkProgressPct: document.getElementById('galleryBulkProgressPct'),
+  galleryBulkProgressFill: document.getElementById('galleryBulkProgressFill'),
+  gallerySubmitBulkBtn: document.getElementById('gallerySubmitBulkBtn'),
+  gallerySubmitBulkLabel: document.getElementById('gallerySubmitBulkLabel'),
+
+  // Gallery Image Inspector Modal
+  galleryInspectorModal: document.getElementById('galleryInspectorModal'),
+  galleryInspectorDialog: document.getElementById('galleryInspectorDialog'),
+  inspectorFormatBadge: document.getElementById('inspectorFormatBadge'),
+  inspectorCategoryBadge: document.getElementById('inspectorCategoryBadge'),
+  inspectorTrashBadge: document.getElementById('inspectorTrashBadge'),
+  inspectorTitle: document.getElementById('inspectorTitle'),
+  inspectorSubtitle: document.getElementById('inspectorSubtitle'),
+  inspectorFullscreenBtn: document.getElementById('inspectorFullscreenBtn'),
+  inspectorFullscreenLabel: document.getElementById('inspectorFullscreenLabel'),
+  inspectorEditBtn: document.getElementById('inspectorEditBtn'),
+  inspectorDeleteBtn: document.getElementById('inspectorDeleteBtn'),
+  inspectorRestoreBtn: document.getElementById('inspectorRestoreBtn'),
+  inspectorPermDeleteBtn: document.getElementById('inspectorPermDeleteBtn'),
+  inspectorStage: document.getElementById('inspectorStage'),
+  inspectorStageScroll: document.getElementById('inspectorStageScroll'),
+  inspectorStageLoading: document.getElementById('inspectorStageLoading'),
+  inspectorImage: document.getElementById('inspectorImage'),
+  inspectorZoomBtn: document.getElementById('inspectorZoomBtn'),
+  inspectorZoomLabel: document.getElementById('inspectorZoomLabel'),
+  inspectorDownloadBtn: document.getElementById('inspectorDownloadBtn'),
+  inspectorCopyImageBtn: document.getElementById('inspectorCopyImageBtn'),
+  inspectorCopySvgBtn: document.getElementById('inspectorCopySvgBtn'),
+  inspectorCdnActions: document.getElementById('inspectorCdnActions'),
+  inspectorCopyCdnUrlBtn: document.getElementById('inspectorCopyCdnUrlBtn'),
+  inspectorCopyImgTagBtn: document.getElementById('inspectorCopyImgTagBtn'),
+  inspectorMetaFormat: document.getElementById('inspectorMetaFormat'),
+  inspectorMetaDimensions: document.getElementById('inspectorMetaDimensions'),
+  inspectorMetaOrientation: document.getElementById('inspectorMetaOrientation'),
+  inspectorMetaSize: document.getElementById('inspectorMetaSize'),
+  inspectorCopyPathBtn: document.getElementById('inspectorCopyPathBtn'),
+  inspectorRepoPath: document.getElementById('inspectorRepoPath'),
+  inspectorAltBlock: document.getElementById('inspectorAltBlock'),
+  inspectorAltText: document.getElementById('inspectorAltText'),
+  inspectorTagsBlock: document.getElementById('inspectorTagsBlock'),
+  inspectorTagsList: document.getElementById('inspectorTagsList'),
+  inspectorNotesBlock: document.getElementById('inspectorNotesBlock'),
+  inspectorNotesText: document.getElementById('inspectorNotesText'),
   refreshCacheStatsBtn: document.getElementById('refreshCacheStatsBtn'),
   cacheLocalStorageSize: document.getElementById('cacheLocalStorageSize'),
   cacheIndexedDbSize: document.getElementById('cacheIndexedDbSize'),
@@ -587,6 +776,7 @@ const dom = {
   imagePreviewSub: document.getElementById('imagePreviewSub'),
   imagePreviewModeRow: document.getElementById('imagePreviewModeRow'),
   imagePreviewModeGroup: document.getElementById('imagePreviewModeGroup'),
+  imagePreviewLockedBadge: document.getElementById('imagePreviewLockedBadge'),
   imagePreviewProcessing: document.getElementById('imagePreviewProcessing'),
   removeImageBtn: document.getElementById('removeImageBtn'),
   editCodeLoadingNotice: document.getElementById('editCodeLoadingNotice'),
@@ -755,12 +945,21 @@ function normalizeWorkspaceMode(mode) {
   return WORKSPACE_MODES[mode] ? mode : 'code-both';
 }
 
+function sanitizePublicCdnUrl(rawUrl) {
+  const trimmed = String(rawUrl || '').trim();
+  if (!trimmed) return '';
+  const safe = sanitizeExternalUrl(trimmed);
+  if (!safe) return '';
+  return safe.replace(/\/+$/, '');
+}
+
 function sanitizeWorkspace(raw = {}) {
   const repoCfg = sanitizeRepoConfig(raw);
   const mode = normalizeWorkspaceMode(raw.mode);
   const fallbackName = repoCfg.repo || 'My Workspace';
   const name = String(raw.name || '').trim() || fallbackName;
   const id = String(raw.id || '').trim() || `ws_${generateId()}`;
+  const publicCdnUrl = mode === 'gallery' ? sanitizePublicCdnUrl(raw.publicCdnUrl) : '';
 
   return {
     id,
@@ -770,6 +969,7 @@ function sanitizeWorkspace(raw = {}) {
     repo: repoCfg.repo,
     branch: repoCfg.branch || 'main',
     token: repoCfg.token,
+    publicCdnUrl,
   };
 }
 
@@ -822,6 +1022,10 @@ function getActiveWorkspaceMode() {
   return normalizeWorkspaceMode(active?.mode);
 }
 
+function isGalleryWorkspace() {
+  return getActiveWorkspaceMode() === 'gallery';
+}
+
 function getActiveWorkspaceModeConfig() {
   return WORKSPACE_MODES[getActiveWorkspaceMode()] || WORKSPACE_MODES['code-both'];
 }
@@ -845,6 +1049,8 @@ function ensureValidActiveViewForWorkspace() {
     state.activeView = 'page';
   } else if (mode === 'zip-vault') {
     state.activeView = 'archive';
+  } else if (mode === 'gallery') {
+    state.activeView = 'gallery';
   } else {
     if (!['all', 'section', 'page'].includes(state.activeView)) {
       state.activeView = 'all';
@@ -1586,7 +1792,7 @@ const ImageCompressionEngine = (() => {
   }
 
   function sanitizeImageExtension(file) {
-    const allowed = new Set(['png', 'jpg', 'jpeg', 'webp', 'gif', 'svg']);
+    const allowed = new Set(['png', 'jpg', 'jpeg', 'webp', 'gif', 'svg', 'ico']);
     const nameMatch = String(file?.name || '').match(/\.([a-zA-Z0-9]+)$/);
     if (nameMatch) {
       const candidate = nameMatch[1].toLowerCase();
@@ -1601,6 +1807,8 @@ const ImageCompressionEngine = (() => {
       'image/webp': 'webp',
       'image/gif': 'gif',
       'image/svg+xml': 'svg',
+      'image/x-icon': 'ico',
+      'image/vnd.microsoft.icon': 'ico',
     };
     const mime = String(file?.type || '').toLowerCase();
     return mimeMap[mime] || 'png';
@@ -1613,6 +1821,7 @@ const ImageCompressionEngine = (() => {
       webp: 'image/webp',
       gif: 'image/gif',
       svg: 'image/svg+xml',
+      ico: 'image/x-icon',
     };
     return map[ext] || fallbackMime || 'image/png';
   }
@@ -2076,6 +2285,7 @@ function getMimeFromPath(filePath) {
     webp: 'image/webp',
     gif: 'image/gif',
     svg: 'image/svg+xml',
+    ico: 'image/x-icon',
   };
   return map[ext] || 'image/png';
 }
@@ -2224,7 +2434,79 @@ function buildUniqueFolderPath(type, category, title, peerItems = [], excludeId 
   return `${basePath}-${suffix}`;
 }
 
+function getGalleryFormatFromExt(ext) {
+  const clean = String(ext || '').toLowerCase().replace(/^\./, '');
+  if (clean === 'jpeg' || clean === 'jpg') return 'JPG';
+  if (clean === 'png') return 'PNG';
+  if (clean === 'webp') return 'WEBP';
+  if (clean === 'svg') return 'SVG';
+  if (clean === 'gif') return 'GIF';
+  if (clean === 'ico') return 'ICO';
+  return clean ? clean.toUpperCase() : 'IMG';
+}
+
+function computeGalleryOrientation(width, height) {
+  const w = Number(width) || 0;
+  const h = Number(height) || 0;
+  if (w <= 0 || h <= 0) return 'Square';
+  if (w > h * 1.05) return 'Landscape';
+  if (h > w * 1.05) return 'Portrait';
+  return 'Square';
+}
+
+/**
+ * Flat Category Folder Path + Strict Filename Collision Protection for Image Gallery:
+ * Always stores directly at `gallery/<category-slug>/<unique-filename>.<ext>` (NO per-image subfolders).
+ * Checks BOTH active `gallery/index.json` AND `trash/index.json` (case-insensitive) for any matching filePath.
+ */
+function buildUniqueGalleryFilePath(
+  category,
+  titleOrBaseName,
+  ext,
+  activeGalleryItems = [],
+  trashItems = [],
+  excludeId = null
+) {
+  const catSlug = slugify(normalizeCategoryName(category)) || 'uncategorized';
+  const cleanExt = String(ext || 'webp')
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, '')
+    .replace(/^jpeg$/, 'jpg') || 'webp';
+
+  const strippedBase = String(titleOrBaseName || '')
+    .replace(/\.[a-zA-Z0-9]{1,8}$/, '')
+    .trim();
+  const baseSlug = slugify(strippedBase) || 'image';
+
+  const usedPaths = new Set();
+  const collectPath = (it) => {
+    if (!it || it.id === excludeId) return;
+    if (typeof it.filePath === 'string' && it.filePath.trim()) {
+      usedPaths.add(it.filePath.trim().replace(/^\/+/, '').toLowerCase());
+    }
+  };
+  (activeGalleryItems || []).forEach(collectPath);
+  (trashItems || []).forEach(collectPath);
+
+  let fileName = `${baseSlug}.${cleanExt}`;
+  let candidatePath = `gallery/${catSlug}/${fileName}`;
+  if (!usedPaths.has(candidatePath.toLowerCase())) {
+    return { filePath: candidatePath, fileName };
+  }
+
+  let suffix = 2;
+  while (usedPaths.has(`gallery/${catSlug}/${baseSlug}-${suffix}.${cleanExt}`.toLowerCase())) {
+    suffix += 1;
+  }
+  fileName = `${baseSlug}-${suffix}.${cleanExt}`;
+  candidatePath = `gallery/${catSlug}/${fileName}`;
+  return { filePath: candidatePath, fileName };
+}
+
 function getItemImageRepoPath(item) {
+  if (item?.type === 'gallery' && item.filePath) {
+    return item.filePath;
+  }
   if (item.folderPath && item.files?.image) {
     return `${item.folderPath}/${item.files.image}`;
   }
@@ -2299,10 +2581,71 @@ function normalizeItem(raw) {
   const updatedAt = raw.updatedAt || createdAt;
   const type = normalizeTypeKey(raw.type);
   const category = normalizeCategoryName(raw.category);
+  const tags = parseTagsInput(raw.tags);
+
+  if (type === 'gallery') {
+    const filePath =
+      typeof raw.filePath === 'string' ? raw.filePath.trim().replace(/^\/+|\/+$/g, '') : '';
+    const derivedFileName = filePath ? filePath.split('/').pop() : '';
+    const fileName =
+      typeof raw.fileName === 'string' && raw.fileName.trim()
+        ? raw.fileName.trim()
+        : derivedFileName || 'image.webp';
+    const ext = getFileExtensionFromPath(fileName || filePath);
+    const format =
+      typeof raw.format === 'string' && raw.format.trim()
+        ? raw.format.trim().toUpperCase()
+        : getGalleryFormatFromExt(ext);
+    const mimeType =
+      typeof raw.mimeType === 'string' && raw.mimeType.trim()
+        ? raw.mimeType.trim()
+        : getMimeFromPath(fileName || filePath);
+    const width = Number.isFinite(Number(raw.width)) ? Math.max(0, Math.round(Number(raw.width))) : 0;
+    const height = Number.isFinite(Number(raw.height)) ? Math.max(0, Math.round(Number(raw.height))) : 0;
+    const orientation =
+      raw.orientation === 'Landscape' || raw.orientation === 'Portrait' || raw.orientation === 'Square'
+        ? raw.orientation
+        : computeGalleryOrientation(width, height);
+    const sizeBytes = Number.isFinite(Number(raw.sizeBytes))
+      ? Math.max(0, Math.round(Number(raw.sizeBytes)))
+      : 0;
+
+    return {
+      id: String(raw.id || generateId()),
+      type: 'gallery',
+      title: String(raw.title || 'Untitled Image'),
+      category,
+      tags,
+      altText: typeof raw.altText === 'string' ? raw.altText.trim() : '',
+      notes: typeof raw.notes === 'string' ? raw.notes : '',
+      filePath,
+      fileName,
+      format,
+      mimeType,
+      width,
+      height,
+      orientation,
+      sizeBytes,
+      folderPath: '',
+      files: {
+        html: null,
+        css: null,
+        js: null,
+        other: null,
+        image: fileName || null,
+      },
+      createdAt,
+      updatedAt,
+      isLegacy: false,
+      legacyCode: null,
+      legacyImageUrl: '',
+      legacyImagePath: '',
+    };
+  }
+
   const folderPath =
     typeof raw.folderPath === 'string' ? raw.folderPath.replace(/^\/+|\/+$/g, '') : '';
   const isLegacy = !folderPath;
-  const tags = parseTagsInput(raw.tags);
 
   if (isLegacy) {
     const html = typeof raw.html === 'string' ? raw.html : '';
@@ -2404,6 +2747,39 @@ function normalizeItem(raw) {
 }
 
 function serializeItemForIndex(item) {
+  if (item.type === 'gallery') {
+    const width = Number.isFinite(Number(item.width)) ? Math.max(0, Math.round(Number(item.width))) : 0;
+    const height = Number.isFinite(Number(item.height)) ? Math.max(0, Math.round(Number(item.height))) : 0;
+    const sizeBytes = Number.isFinite(Number(item.sizeBytes))
+      ? Math.max(0, Math.round(Number(item.sizeBytes)))
+      : 0;
+    const filePath = String(item.filePath || '').trim().replace(/^\/+|\/+$/g, '');
+    const fileName = String(item.fileName || (filePath ? filePath.split('/').pop() : 'image.webp')).trim();
+    const ext = getFileExtensionFromPath(fileName || filePath);
+    return {
+      id: item.id,
+      type: 'gallery',
+      title: String(item.title || 'Untitled Image').trim(),
+      category: normalizeCategoryName(item.category),
+      tags: parseTagsInput(item.tags),
+      altText: String(item.altText || '').trim(),
+      notes: String(item.notes || ''),
+      filePath,
+      fileName,
+      format: String(item.format || getGalleryFormatFromExt(ext)).toUpperCase(),
+      mimeType: String(item.mimeType || getMimeFromPath(fileName || filePath)),
+      width,
+      height,
+      orientation:
+        item.orientation === 'Landscape' || item.orientation === 'Portrait' || item.orientation === 'Square'
+          ? item.orientation
+          : computeGalleryOrientation(width, height),
+      sizeBytes,
+      createdAt: item.createdAt,
+      updatedAt: item.updatedAt,
+    };
+  }
+
   if (item.isLegacy) {
     return {
       id: item.id,
@@ -3020,6 +3396,25 @@ async function commitTrashIndexToGitHub(items, sha, commitMessage, cfg = state.c
 
 async function deleteItemFilesFromGitHub(item, commitPrefix, cfg = state.config) {
   if (!item) return;
+  const effectiveType = normalizeTypeKey(item.originalType || item.type);
+  // CRITICAL SAFETY RULE FOR IMAGE GALLERY:
+  // Gallery images share flat category folders (e.g., gallery/icons-svg/a.svg, gallery/icons-svg/b.svg).
+  // NEVER call deleteGitHubFolderContents() for a gallery item — ONLY delete its single exact filePath!
+  if (effectiveType === 'gallery') {
+    const exactFilePath = String(item.filePath || '').trim().replace(/^\/+|\/+$/g, '');
+    if (exactFilePath) {
+      await deleteGitHubFile(
+        exactFilePath,
+        `${commitPrefix}: remove ${item.fileName || exactFilePath.split('/').pop()}`,
+        null,
+        cfg
+      );
+      invalidateImageCachePath(exactFilePath, cfg);
+    }
+    state.codeCache.delete(getItemCacheKey(item));
+    return;
+  }
+
   if (item.folderPath) {
     await deleteGitHubFolderContents(item.folderPath, commitPrefix, cfg);
     if (item.files?.image) {
@@ -4274,6 +4669,7 @@ function getFilteredItems() {
   const activeTagLower = state.activeTag ? state.activeTag.toLowerCase() : '';
   const viewItems = getItemsForActiveView();
   const isTrashView = state.activeView === 'trash';
+  const isGalleryView = state.activeView === 'gallery' && !isTrashView;
 
   const filtered = viewItems.filter((item) => {
     if (
@@ -4282,6 +4678,16 @@ function getFilteredItems() {
     ) {
       return false;
     }
+    if (isGalleryView) {
+      if (state.galleryFormat !== 'all') {
+        const itemFmt = String(item.format || '').toUpperCase();
+        if (itemFmt !== state.galleryFormat) return false;
+      }
+      if (state.galleryOrientation !== 'all') {
+        const itemOrient = item.orientation || computeGalleryOrientation(item.width, item.height);
+        if (itemOrient !== state.galleryOrientation) return false;
+      }
+    }
     if (
       activeTagLower &&
       !item.tags.some((t) => String(t || '').toLowerCase() === activeTagLower)
@@ -4289,6 +4695,12 @@ function getFilteredItems() {
       return false;
     }
     if (query) {
+      if (isGalleryView || item.type === 'gallery') {
+        const titleMatch = String(item.title || '').toLowerCase().includes(query);
+        const fileMatch = String(item.fileName || '').toLowerCase().includes(query);
+        const altMatch = String(item.altText || '').toLowerCase().includes(query);
+        return titleMatch || fileMatch || altMatch;
+      }
       return item.title.toLowerCase().includes(query);
     }
     return true;
@@ -4297,6 +4709,11 @@ function getFilteredItems() {
   filtered.sort((a, b) => {
     if (state.sortBy === 'title') {
       return a.title.localeCompare(b.title);
+    }
+    if (state.sortBy === 'size-desc' || state.sortBy === 'size-asc') {
+      const sizeA = Number(a.sizeBytes) || 0;
+      const sizeB = Number(b.sizeBytes) || 0;
+      return state.sortBy === 'size-desc' ? sizeB - sizeA : sizeA - sizeB;
     }
     const timeA = new Date(isTrashView ? a.deletedAt || a.createdAt : a.createdAt).getTime() || 0;
     const timeB = new Date(isTrashView ? b.deletedAt || b.createdAt : b.createdAt).getTime() || 0;
@@ -4561,6 +4978,14 @@ async function switchWorkspace(workspaceId) {
   state.activeCategory = 'all';
   state.activeTag = null;
   state.searchQuery = '';
+  state.galleryFormat = 'all';
+  state.galleryOrientation = 'all';
+  if (state.activeView !== 'gallery' && (state.sortBy === 'size-desc' || state.sortBy === 'size-asc')) {
+    state.sortBy = 'newest';
+    if (dom.sortSelect) dom.sortSelect.value = 'newest';
+  }
+  if (dom.galleryFormatSelect) dom.galleryFormatSelect.value = 'all';
+  if (dom.galleryOrientationSelect) dom.galleryOrientationSelect.value = 'all';
   resetPagination();
   if (dom.searchInput) dom.searchInput.value = '';
   try {
@@ -4625,14 +5050,17 @@ function renderSidebarNavCounts() {
   const sectionsCount = getManifestTypeCount('section');
   const pagesCount = getManifestTypeCount('page');
   const archivesCount = getManifestTypeCount('archive');
+  const galleryCount = getManifestTypeCount('gallery');
   const totalCount = getManifestTotalCount();
-  const trashCount = getManifestTrashCount();
 
   dom.countAllItems.textContent = String(totalCount);
   dom.countSections.textContent = String(sectionsCount);
   dom.countPages.textContent = String(pagesCount);
   if (dom.countArchives) {
     dom.countArchives.textContent = String(archivesCount);
+  }
+  if (dom.countGallery) {
+    dom.countGallery.textContent = String(galleryCount);
   }
 
   // Mode-aware sidebar navigation visibility & labels
@@ -4641,6 +5069,7 @@ function renderSidebarNavCounts() {
     dom.navSectionsBtn.hidden = false;
     dom.navPagesBtn.hidden = false;
     if (dom.navArchivesBtn) dom.navArchivesBtn.hidden = true;
+    if (dom.navGalleryBtn) dom.navGalleryBtn.hidden = true;
     if (dom.navAllItemsLabel) dom.navAllItemsLabel.textContent = 'All Items';
     if (dom.navSectionsLabel) dom.navSectionsLabel.textContent = 'Sections';
     if (dom.navPagesLabel) dom.navPagesLabel.textContent = 'Pages';
@@ -4649,19 +5078,51 @@ function renderSidebarNavCounts() {
     dom.navSectionsBtn.hidden = false;
     dom.navPagesBtn.hidden = true;
     if (dom.navArchivesBtn) dom.navArchivesBtn.hidden = true;
+    if (dom.navGalleryBtn) dom.navGalleryBtn.hidden = true;
     if (dom.navSectionsLabel) dom.navSectionsLabel.textContent = 'All Sections';
   } else if (mode === 'code-pages') {
     dom.navAllItemsBtn.hidden = true;
     dom.navSectionsBtn.hidden = true;
     dom.navPagesBtn.hidden = false;
     if (dom.navArchivesBtn) dom.navArchivesBtn.hidden = true;
+    if (dom.navGalleryBtn) dom.navGalleryBtn.hidden = true;
     if (dom.navPagesLabel) dom.navPagesLabel.textContent = 'All Pages';
   } else if (mode === 'zip-vault') {
     dom.navAllItemsBtn.hidden = true;
     dom.navSectionsBtn.hidden = true;
     dom.navPagesBtn.hidden = true;
     if (dom.navArchivesBtn) dom.navArchivesBtn.hidden = false;
+    if (dom.navGalleryBtn) dom.navGalleryBtn.hidden = true;
     if (dom.navArchivesLabel) dom.navArchivesLabel.textContent = 'All Archives';
+  } else if (mode === 'gallery') {
+    dom.navAllItemsBtn.hidden = true;
+    dom.navSectionsBtn.hidden = true;
+    dom.navPagesBtn.hidden = true;
+    if (dom.navArchivesBtn) dom.navArchivesBtn.hidden = true;
+    if (dom.navGalleryBtn) dom.navGalleryBtn.hidden = false;
+    if (dom.navGalleryLabel) dom.navGalleryLabel.textContent = 'All Images';
+  }
+
+  // Gallery-only Filter Bar Controls & Layout Switcher
+  const isGalleryMode = mode === 'gallery';
+  if (dom.galleryFormatWrap) dom.galleryFormatWrap.hidden = !isGalleryMode;
+  if (dom.galleryOrientationWrap) dom.galleryOrientationWrap.hidden = !isGalleryMode;
+  if (dom.galleryLayoutToggle) dom.galleryLayoutToggle.hidden = !isGalleryMode;
+  if (dom.sortSizeDescOpt) dom.sortSizeDescOpt.hidden = !isGalleryMode;
+  if (dom.sortSizeAscOpt) dom.sortSizeAscOpt.hidden = !isGalleryMode;
+  if (!isGalleryMode && (state.sortBy === 'size-desc' || state.sortBy === 'size-asc')) {
+    state.sortBy = 'newest';
+    if (dom.sortSelect) dom.sortSelect.value = 'newest';
+  }
+  if (dom.galleryLayoutMasonryBtn) {
+    const isMasonry = state.galleryLayout !== 'square';
+    dom.galleryLayoutMasonryBtn.classList.toggle('is-active', isMasonry);
+    dom.galleryLayoutMasonryBtn.setAttribute('aria-pressed', String(isMasonry));
+  }
+  if (dom.galleryLayoutSquareBtn) {
+    const isSquare = state.galleryLayout === 'square';
+    dom.galleryLayoutSquareBtn.classList.toggle('is-active', isSquare);
+    dom.galleryLayoutSquareBtn.setAttribute('aria-pressed', String(isSquare));
   }
 
   // Mode-aware Add CTA labels
@@ -4669,7 +5130,12 @@ function renderSidebarNavCounts() {
     dom.headerAddItemLabel.textContent = modeCfg.addLabel;
   }
   if (dom.prefQuickAddLabel) {
-    dom.prefQuickAddLabel.textContent = mode === 'zip-vault' ? 'Add New Archive' : 'Add New Item';
+    dom.prefQuickAddLabel.textContent =
+      mode === 'gallery'
+        ? 'Add New Images'
+        : mode === 'zip-vault'
+          ? 'Add New Archive'
+          : 'Add New Item';
   }
 
   dom.navAllItemsBtn.classList.toggle('is-active', state.activeView === 'all');
@@ -4677,6 +5143,9 @@ function renderSidebarNavCounts() {
   dom.navPagesBtn.classList.toggle('is-active', state.activeView === 'page');
   if (dom.navArchivesBtn) {
     dom.navArchivesBtn.classList.toggle('is-active', state.activeView === 'archive');
+  }
+  if (dom.navGalleryBtn) {
+    dom.navGalleryBtn.classList.toggle('is-active', state.activeView === 'gallery');
   }
   renderSettingsSidebarBadges();
 
@@ -4689,6 +5158,7 @@ function renderSidebarNavCounts() {
     section: mode === 'code-sections' ? 'All Sections' : 'Sections',
     page: mode === 'code-pages' ? 'All Pages' : 'Pages',
     archive: 'All Archives',
+    gallery: 'All Images',
   };
   const baseLabel = viewTitleMap[state.activeView] || 'All Items';
   const contextParts = [baseLabel];
@@ -4700,7 +5170,16 @@ function renderSidebarNavCounts() {
   }
   dom.topbarContextLabel.textContent = contextParts.join(' / ');
 
-  if (mode === 'zip-vault') {
+  if (mode === 'gallery') {
+    dom.workspaceTitle.textContent = activeWs ? activeWs.name : 'Image Gallery';
+    if (dom.librarySummaryText) {
+      dom.librarySummaryText.textContent =
+        'Store icons, SVGs, illustrations, mockups, and media assets in flat category folders on GitHub with instant caching.';
+    }
+    if (dom.searchInput) {
+      dom.searchInput.placeholder = 'Search images by title, filename, or alt text...';
+    }
+  } else if (mode === 'zip-vault') {
     dom.workspaceTitle.textContent = activeWs ? activeWs.name : 'ZIP / Theme Vault';
     if (dom.librarySummaryText) {
       dom.librarySummaryText.textContent =
@@ -4946,7 +5425,9 @@ const cardImageObserver =
       )
     : null;
 
-function createSvgIcon(paths, { size = 14, viewBox = '0 0 24 24', fill = 'none', strokeWidth = 2 } = {}) {
+function createSvgIcon(paths, options = {}) {
+  const opts = typeof options === 'number' ? { size: options } : options || {};
+  const { size = 14, viewBox = '0 0 24 24', fill = 'none', strokeWidth = 2 } = opts;
   const ns = 'http://www.w3.org/2000/svg';
   const svg = document.createElementNS(ns, 'svg');
   svg.setAttribute('width', String(size));
@@ -4961,9 +5442,12 @@ function createSvgIcon(paths, { size = 14, viewBox = '0 0 24 24', fill = 'none',
   }
   svg.setAttribute('aria-hidden', 'true');
 
-  paths.forEach(([tag, attrs]) => {
+  (Array.isArray(paths) ? paths : []).forEach((entry) => {
+    const tag = Array.isArray(entry) ? entry[0] : entry?.tag;
+    const attrs = Array.isArray(entry) ? entry[1] : entry?.attrs;
+    if (!tag) return;
     const el = document.createElementNS(ns, tag);
-    Object.entries(attrs).forEach(([k, v]) => el.setAttribute(k, String(v)));
+    Object.entries(attrs || {}).forEach(([k, v]) => el.setAttribute(k, String(v)));
     svg.appendChild(el);
   });
 
@@ -5147,8 +5631,12 @@ function getTrashItemExpiryStatus(item, graceMap = null, nowMs = Date.now()) {
 
 function buildItemCard(item, { forceBinned = false } = {}) {
   const isBinned = Boolean(forceBinned || item.isBinned);
+  if (!isBinned && item.type === 'gallery') {
+    return buildGalleryCard(item);
+  }
   const isPage = item.type === 'page';
   const isArchive = item.type === 'archive';
+  const isGallery = item.type === 'gallery';
   const graceMap = isBinned ? readBinGraceMap(state.config) : null;
   const expiryStatus = isBinned ? getTrashItemExpiryStatus(item, graceMap) : null;
 
@@ -5161,7 +5649,7 @@ function buildItemCard(item, { forceBinned = false } = {}) {
 
   const previewBtn = document.createElement('button');
   previewBtn.type = 'button';
-  previewBtn.className = 'card-preview-trigger';
+  previewBtn.className = `card-preview-trigger${isGallery ? ' bg-checker' : ''}`;
   previewBtn.setAttribute(
     'aria-label',
     isBinned
@@ -5230,9 +5718,15 @@ function buildItemCard(item, { forceBinned = false } = {}) {
 
   const typeBadge = document.createElement('span');
   typeBadge.className = `item-badge ${
-    isArchive ? 'item-badge-archive' : isPage ? 'item-badge-page' : 'item-badge-section'
+    isGallery
+      ? 'item-badge-gallery'
+      : isArchive
+        ? 'item-badge-archive'
+        : isPage
+          ? 'item-badge-page'
+          : 'item-badge-section'
   }`;
-  typeBadge.textContent = INDEX_TYPES[item.type]?.label || 'Section';
+  typeBadge.textContent = isGallery ? (item.format || 'Image') : (INDEX_TYPES[item.type]?.label || 'Section');
   badgesRow.appendChild(typeBadge);
 
   const catBadge = document.createElement('span');
@@ -5522,13 +6016,16 @@ function getActiveUnitLabels() {
   }
   const mode = getActiveWorkspaceMode();
   const isVault = mode === 'zip-vault';
-  const unitSingular = isVault
-    ? 'archive'
-    : state.activeView === 'section'
-      ? 'section'
-      : state.activeView === 'page'
-        ? 'page'
-        : 'item';
+  const isGallery = mode === 'gallery';
+  const unitSingular = isGallery
+    ? 'image'
+    : isVault
+      ? 'archive'
+      : state.activeView === 'section'
+        ? 'section'
+        : state.activeView === 'page'
+          ? 'page'
+          : 'item';
   return { unitSingular, unitPlural: `${unitSingular}s` };
 }
 
@@ -5708,13 +6205,21 @@ function renderAll() {
 
   const mode = getActiveWorkspaceMode();
   const isVault = mode === 'zip-vault';
+  const isGallery = mode === 'gallery';
   const isTrashView = state.activeView === 'trash';
   const filtered = getFilteredItems();
   const totalInView = getItemsForActiveView().length;
   const totalAll = getManifestTotalCount();
   const hasActiveFilter = Boolean(
-    state.searchQuery.trim() || state.activeCategory !== 'all' || state.activeTag
+    state.searchQuery.trim() ||
+      state.activeCategory !== 'all' ||
+      state.activeTag ||
+      (isGallery && (state.galleryFormat !== 'all' || state.galleryOrientation !== 'all'))
   );
+
+  // Apply Gallery Masonry / Square grid class cleanly
+  dom.sectionsGrid.classList.toggle('is-gallery-masonry', isGallery && !isTrashView && state.galleryLayout !== 'square');
+  dom.sectionsGrid.classList.toggle('is-gallery-square', isGallery && !isTrashView && state.galleryLayout === 'square');
 
   const { unitSingular, unitPlural } = getActiveUnitLabels();
 
@@ -5738,7 +6243,7 @@ function renderAll() {
       if (totalInView === 0) {
         dom.emptyStateTitle.textContent = 'Recycle Bin is empty';
         dom.emptyStateDesc.textContent =
-          'Deleted sections, pages, and ZIP archives are kept safely here for 30 days before permanent deletion from GitHub.';
+          'Deleted sections, pages, ZIP archives, and gallery images are kept safely here for 30 days before permanent deletion from GitHub.';
         dom.emptyPrimaryActionBtn.hidden = true;
         dom.emptyResetFiltersBtn.hidden = true;
       } else {
@@ -5752,7 +6257,12 @@ function renderAll() {
     }
 
     if (totalAll === 0) {
-      if (isVault) {
+      if (isGallery) {
+        dom.emptyStateTitle.textContent = 'Your image gallery is empty';
+        dom.emptyStateDesc.textContent =
+          'Upload your first SVG, PNG, WEBP, JPG, GIF, or ICO assets (single or bulk) to create gallery/index.json on GitHub.';
+        dom.emptyPrimaryActionBtn.textContent = 'Add First Images';
+      } else if (isVault) {
         dom.emptyStateTitle.textContent = 'Your ZIP vault is empty';
         dom.emptyStateDesc.textContent =
           'Upload your first theme, plugin, or template .zip archive (up to 25 MB) to create archives/index.json on GitHub.';
@@ -5777,39 +6287,50 @@ function renderAll() {
       dom.emptyResetFiltersBtn.hidden = true;
     } else if (totalInView === 0) {
       const label =
-        state.activeView === 'archive'
-          ? 'archives'
-          : state.activeView === 'page'
-            ? 'pages'
-            : 'sections';
+        state.activeView === 'gallery'
+          ? 'images'
+          : state.activeView === 'archive'
+            ? 'archives'
+            : state.activeView === 'page'
+              ? 'pages'
+              : 'sections';
       dom.emptyStateTitle.textContent = `No ${label} saved yet`;
       dom.emptyStateDesc.textContent = `Add a new ${
-        state.activeView === 'archive'
-          ? 'ZIP Archive'
-          : state.activeView === 'page'
-            ? 'Page'
-            : 'Section'
+        state.activeView === 'gallery'
+          ? 'Image'
+          : state.activeView === 'archive'
+            ? 'ZIP Archive'
+            : state.activeView === 'page'
+              ? 'Page'
+              : 'Section'
       } to store it under ${
-        state.activeView === 'archive'
-          ? 'archives/index.json'
-          : state.activeView === 'page'
-            ? 'pages/index.json'
-            : 'sections/index.json'
+        state.activeView === 'gallery'
+          ? 'gallery/index.json'
+          : state.activeView === 'archive'
+            ? 'archives/index.json'
+            : state.activeView === 'page'
+              ? 'pages/index.json'
+              : 'sections/index.json'
       }.`;
       dom.emptyPrimaryActionBtn.textContent =
-        state.activeView === 'archive'
-          ? 'Add First Archive'
-          : state.activeView === 'page'
-            ? 'Add First Page'
-            : 'Add First Section';
+        state.activeView === 'gallery'
+          ? 'Add First Images'
+          : state.activeView === 'archive'
+            ? 'Add First Archive'
+            : state.activeView === 'page'
+              ? 'Add First Page'
+              : 'Add First Section';
       dom.emptyPrimaryActionBtn.hidden = false;
       dom.emptyResetFiltersBtn.hidden = true;
     } else {
-      dom.emptyStateTitle.textContent = isVault
-        ? 'No matching archives found'
-        : 'No matching items found';
-      dom.emptyStateDesc.textContent =
-        'Try adjusting your search query, category filter, or active tag.';
+      dom.emptyStateTitle.textContent = isGallery
+        ? 'No matching images found'
+        : isVault
+          ? 'No matching archives found'
+          : 'No matching items found';
+      dom.emptyStateDesc.textContent = isGallery
+        ? 'Try adjusting your search query, category, format, orientation, or active tag.'
+        : 'Try adjusting your search query, category filter, or active tag.';
       dom.emptyPrimaryActionBtn.hidden = true;
       dom.emptyResetFiltersBtn.hidden = false;
     }
@@ -5869,8 +6390,12 @@ function resetFilters() {
   state.searchQuery = '';
   state.activeCategory = 'all';
   state.activeTag = null;
+  state.galleryFormat = 'all';
+  state.galleryOrientation = 'all';
   resetPagination();
   dom.searchInput.value = '';
+  if (dom.galleryFormatSelect) dom.galleryFormatSelect.value = 'all';
+  if (dom.galleryOrientationSelect) dom.galleryOrientationSelect.value = 'all';
   renderAll();
 }
 
@@ -5902,6 +6427,11 @@ function closeModal(modalEl, { deferScrollUnlock = false } = {}) {
     }
     clearSelectedImageAsset();
   }
+  if (modalEl === dom.galleryUploadModal) {
+    if (gallerySingleTagCombobox) gallerySingleTagCombobox.close();
+    if (galleryBulkTagCombobox) galleryBulkTagCombobox.close();
+    cleanupGalleryUploadModalState();
+  }
   modalEl.hidden = true;
   modalEl.classList.remove('is-open');
   if (!deferScrollUnlock) {
@@ -5910,9 +6440,8 @@ function closeModal(modalEl, { deferScrollUnlock = false } = {}) {
 }
 
 /**
- * Centralized cleanup for all Detail / View modals (View Code + View ZIP Archive)
- * and their nested overlays (Image Zoom Lightbox, Fullscreen mode, Live Preview Blob URL,
- * and active preview resize drag listeners).
+ * Centralized cleanup for all Detail / View modals (View Code, View ZIP Archive,
+ * and Gallery Image Inspector) and their nested overlays.
  */
 function closeAllViewModals({ preserveScrollLock = false, skipReopenSettings = false } = {}) {
   if (typeof activePreviewResizeCleanup === 'function') {
@@ -5935,6 +6464,24 @@ function closeAllViewModals({ preserveScrollLock = false, skipReopenSettings = f
   setViewerFullscreen(false);
   if (dom.viewerDialog) {
     dom.viewerDialog.classList.remove('is-preview-mode', 'is-archive-mode');
+  }
+
+  // Reset Gallery Image Inspector modal cleanly
+  state.inspectingGalleryItemId = null;
+  state.inspectingGalleryIsTrash = false;
+  state.inspectorZoomed = false;
+  state.inspectorFullscreen = false;
+  state.inspectorImageUrl = '';
+  state.inspectorImageBlob = null;
+  if (dom.inspectorImage) {
+    dom.inspectorImage.src = '';
+  }
+  if (dom.inspectorStageScroll) {
+    dom.inspectorStageScroll.classList.remove('is-zoomed');
+  }
+  if (dom.galleryInspectorModal) {
+    dom.galleryInspectorModal.hidden = true;
+    dom.galleryInspectorModal.classList.remove('is-open', 'is-inspector-fullscreen');
   }
 
   const shouldReopenSettingsTrash =
@@ -5968,6 +6515,13 @@ function closeAllModals() {
   if (sectionTagCombobox) {
     sectionTagCombobox.close();
   }
+  if (gallerySingleTagCombobox) {
+    gallerySingleTagCombobox.close();
+  }
+  if (galleryBulkTagCombobox) {
+    galleryBulkTagCombobox.close();
+  }
+  cleanupGalleryUploadModalState();
   state.reopenSettingsTrashAfterViewer = false;
   state.returnToEmergencyModalOnCancel = false;
   closeAllViewModals({ preserveScrollLock: true, skipReopenSettings: true });
@@ -6241,6 +6795,12 @@ async function handleConfirmCacheAction() {
   }
 }
 
+function updateWsPublicCdnVisibility() {
+  if (!dom.wsPublicCdnField || !dom.wsMode) return;
+  const isGallery = normalizeWorkspaceMode(dom.wsMode.value) === 'gallery';
+  dom.wsPublicCdnField.hidden = !isGallery;
+}
+
 function resetWorkspaceForm() {
   state.editingWorkspaceId = null;
   dom.editingWorkspaceId.value = '';
@@ -6254,6 +6814,8 @@ function resetWorkspaceForm() {
   dom.ghOwner.value = '';
   dom.ghRepo.value = '';
   dom.ghBranch.value = 'main';
+  if (dom.wsPublicCdnUrl) dom.wsPublicCdnUrl.value = '';
+  updateWsPublicCdnVisibility();
   dom.ghToken.value = '';
   dom.ghToken.disabled = false;
   setTokenVisibility(false);
@@ -6283,6 +6845,8 @@ function loadWorkspaceIntoForm(workspaceId) {
   dom.ghOwner.value = ws.owner;
   dom.ghRepo.value = ws.repo;
   dom.ghBranch.value = ws.branch || 'main';
+  if (dom.wsPublicCdnUrl) dom.wsPublicCdnUrl.value = ws.publicCdnUrl || '';
+  updateWsPublicCdnVisibility();
   dom.ghToken.value = ws.token || '';
   dom.ghToken.disabled = false;
   setTokenVisibility(false);
@@ -6475,6 +7039,18 @@ async function handleSaveSettings(event) {
 
   const wsName = dom.wsName.value.trim() || repoCandidate.repo;
   const wsMode = normalizeWorkspaceMode(dom.wsMode.value);
+  const rawCdn = wsMode === 'gallery' && dom.wsPublicCdnUrl ? dom.wsPublicCdnUrl.value.trim() : '';
+  let validatedCdn = '';
+  if (rawCdn) {
+    validatedCdn = sanitizePublicCdnUrl(rawCdn);
+    if (!validatedCdn) {
+      showConnectionTestFeedback(
+        'Public CDN Base URL must be a valid http:// or https:// URL (or leave it empty).',
+        'is-error'
+      );
+      return;
+    }
+  }
 
   const savedWs = sanitizeWorkspace({
     id: editingId || `ws_${generateId()}`,
@@ -6484,6 +7060,7 @@ async function handleSaveSettings(event) {
     repo: repoCandidate.repo,
     branch: repoCandidate.branch || 'main',
     token: repoCandidate.token,
+    publicCdnUrl: validatedCdn,
   });
 
   const existingIdx = editingId
@@ -6503,6 +7080,11 @@ async function handleSaveSettings(event) {
   state.activeView = getDefaultViewForWorkspace();
   state.activeCategory = 'all';
   state.activeTag = null;
+  state.galleryFormat = 'all';
+  state.galleryOrientation = 'all';
+  if (!isGalleryWorkspace() && (state.sortBy === 'size-desc' || state.sortBy === 'size-asc')) {
+    state.sortBy = 'newest';
+  }
   state.searchQuery = '';
   resetPagination();
   if (dom.searchInput) dom.searchInput.value = '';
@@ -6551,6 +7133,11 @@ async function handleClearSettings() {
     state.activeView = getDefaultViewForWorkspace();
     state.activeCategory = 'all';
     state.activeTag = null;
+    state.galleryFormat = 'all';
+    state.galleryOrientation = 'all';
+    if (!isGalleryWorkspace() && (state.sortBy === 'size-desc' || state.sortBy === 'size-asc')) {
+      state.sortBy = 'newest';
+    }
     state.searchQuery = '';
     resetPagination();
     if (dom.searchInput) dom.searchInput.value = '';
@@ -6598,6 +7185,7 @@ function handleExportWorkspaces() {
       repo: ws.repo,
       branch: ws.branch || 'main',
       token: includeTokens ? ws.token || '' : '',
+      publicCdnUrl: ws.publicCdnUrl || '',
     })),
   };
 
@@ -6672,6 +7260,10 @@ async function handleImportWorkspacesFile(file) {
           branch: incoming.branch || existing.branch,
           // Preserve existing local PAT if the imported backup omitted tokens
           token: incoming.token || existing.token || '',
+          publicCdnUrl:
+            incoming.mode === 'gallery'
+              ? incoming.publicCdnUrl || existing.publicCdnUrl || ''
+              : '',
         };
         updated += 1;
       } else {
@@ -7655,14 +8247,38 @@ function clearSelectedImageAsset({ preserveRawSource = false } = {}) {
   }
 }
 
-function syncImagePreviewModePills(activeMode, { processing = false } = {}) {
+function syncImagePreviewModePills(activeMode, { processing = false, lockedReason = '' } = {}) {
   if (!dom.imagePreviewModeGroup) return;
+  const isLocked = Boolean(lockedReason);
+  const effectiveActive = isLocked ? 'original' : activeMode;
+
   dom.imagePreviewModeGroup.querySelectorAll('[data-preview-img-mode]').forEach((btn) => {
-    const active = btn.getAttribute('data-preview-img-mode') === activeMode;
+    const mode = btn.getAttribute('data-preview-img-mode');
+    const active = mode === effectiveActive;
+    const lockedDisabled = isLocked && mode !== 'original';
     btn.classList.toggle('is-active', active);
+    btn.classList.toggle('is-locked-disabled', lockedDisabled);
+    btn.classList.toggle('is-processing', Boolean(processing) && !lockedDisabled);
     btn.setAttribute('aria-pressed', String(active));
-    btn.disabled = Boolean(processing);
+    btn.disabled = Boolean(processing) || lockedDisabled;
+    if (lockedDisabled) {
+      btn.title = `Preserved Original — ${lockedReason}`;
+    } else {
+      btn.removeAttribute('title');
+    }
   });
+
+  if (dom.imagePreviewLockedBadge) {
+    if (isLocked) {
+      dom.imagePreviewLockedBadge.textContent = 'Preserved Original';
+      dom.imagePreviewLockedBadge.title = lockedReason;
+      dom.imagePreviewLockedBadge.hidden = false;
+    } else {
+      dom.imagePreviewLockedBadge.hidden = true;
+      dom.imagePreviewLockedBadge.removeAttribute('title');
+    }
+  }
+
   if (dom.imagePreviewProcessing) {
     dom.imagePreviewProcessing.hidden = !processing;
   }
@@ -7687,6 +8303,9 @@ function resetImagePickerState() {
   if (dom.imagePreviewModeRow) {
     dom.imagePreviewModeRow.hidden = true;
   }
+  if (dom.imagePreviewLockedBadge) {
+    dom.imagePreviewLockedBadge.hidden = true;
+  }
   if (dom.imagePreviewProcessing) {
     dom.imagePreviewProcessing.hidden = true;
   }
@@ -7694,7 +8313,12 @@ function resetImagePickerState() {
   dom.uploadDropzoneLabel.textContent = DEFAULT_UPLOAD_DROPZONE_TEXT;
 }
 
-function showImagePreview(src, label, subtitle = '', { showModeSwitcher = false, mode = null } = {}) {
+function showImagePreview(
+  src,
+  label,
+  subtitle = '',
+  { showModeSwitcher = false, mode = null, lockedReason = '' } = {}
+) {
   dom.imagePreviewImg.src = src;
   dom.imagePreviewName.textContent = label;
   if (dom.imagePreviewSub) {
@@ -7709,8 +8333,8 @@ function showImagePreview(src, label, subtitle = '', { showModeSwitcher = false,
   if (dom.imagePreviewModeRow) {
     dom.imagePreviewModeRow.hidden = !showModeSwitcher;
   }
-  if (showModeSwitcher && mode) {
-    syncImagePreviewModePills(mode, { processing: false });
+  if (showModeSwitcher && (mode || lockedReason)) {
+    syncImagePreviewModePills(mode || 'original', { processing: false, lockedReason });
   }
   dom.imagePreviewBox.hidden = false;
 }
@@ -7721,14 +8345,15 @@ async function processRawSelectedImage(
 ) {
   if (!rawFile) return;
   const prefs = state.imageCompressionPrefs || ImageCompressionEngine.loadPrefs();
-  const targetMode = overrideMode || prefs.mode;
+  const lockedReason = await getGalleryLockedFormatReason(rawFile);
+  const targetMode = lockedReason ? 'original' : overrideMode || prefs.mode;
   const seq = ++state.imageProcessSeq;
 
   state.isCompressingImage = true;
   state.selectedImageMode = targetMode;
 
   if (isModeSwitch && dom.imagePreviewModeRow && !dom.imagePreviewModeRow.hidden) {
-    syncImagePreviewModePills(targetMode, { processing: true });
+    syncImagePreviewModePills(targetMode, { processing: true, lockedReason });
   } else {
     dom.uploadDropzoneLabel.textContent =
       targetMode === 'original'
@@ -7753,6 +8378,7 @@ async function processRawSelectedImage(
     };
     state.selectedImageFile = result.blob;
     state.removeExistingImage = false;
+    state.selectedImageMode = lockedReason ? 'original' : result.modeUsed;
 
     const primaryLabel = `${result.filename} · ${formatFileSize(result.finalSize)}`;
     const dimPart =
@@ -7761,7 +8387,8 @@ async function processRawSelectedImage(
 
     showImagePreview(objectUrl, primaryLabel, subtitle, {
       showModeSwitcher: true,
-      mode: result.modeUsed,
+      mode: lockedReason ? 'original' : result.modeUsed,
+      lockedReason,
     });
 
     dom.uploadDropzoneLabel.textContent =
@@ -7912,6 +8539,10 @@ function handleSelectedZipFile(file) {
 }
 
 function openAddItemModal() {
+  if (getActiveWorkspaceMode() === 'gallery') {
+    openGalleryUploadModal({ tab: 'single' });
+    return;
+  }
   closeMobileSidebar();
   closeAllViewModals({ preserveScrollLock: true });
   if (!ensureWriteAccessOrPrompt()) {
@@ -7964,6 +8595,11 @@ function openAddItemModal() {
 }
 
 async function openEditItemModal(itemId) {
+  const existingItem = findLoadedItemById(itemId);
+  if (existingItem && existingItem.type === 'gallery') {
+    openGalleryEditModal(itemId);
+    return;
+  }
   // Always close any active View Code / View ZIP Archive modal first so Edit never stacks underneath
   closeAllViewModals({ preserveScrollLock: true });
 
@@ -7972,7 +8608,7 @@ async function openEditItemModal(itemId) {
     return;
   }
 
-  const item = findLoadedItemById(itemId);
+  const item = existingItem || findLoadedItemById(itemId);
   if (!item) {
     syncBodyScrollLock();
     return;
@@ -9766,6 +10402,11 @@ async function openViewerModal(itemId, { fromTrash = false, initialTab = null } 
     : findItemAnywhereById(itemId);
   if (!item) return;
 
+  if (item.type === 'gallery' || item.originalType === 'gallery') {
+    openGalleryInspectorModal(item.id, { fromTrash });
+    return;
+  }
+
   // If opening a binned item preview from inside Settings > Recycle Bin, hide Settings cleanly
   // so the Viewer Modal (z-index: 1000) never opens underneath Settings (z-index: 1050),
   // and return to Settings > Recycle Bin when the user closes the Viewer.
@@ -10974,9 +11615,12 @@ function openDeleteModal(itemId) {
 
   state.pendingDeleteId = item.id;
   dom.deleteSectionName.textContent = `"${item.title}"`;
-  dom.deleteFolderPath.textContent = item.folderPath
-    ? `${item.folderPath}/`
-    : 'data.json (legacy entry)';
+  dom.deleteFolderPath.textContent =
+    item.type === 'gallery' && item.filePath
+      ? item.filePath
+      : item.folderPath
+        ? `${item.folderPath}/`
+        : 'data.json (legacy entry)';
   openModal(dom.deleteModal);
 }
 
@@ -11162,7 +11806,12 @@ async function handleConfirmDelete() {
     state.pendingDeleteId = null;
 
     closeModal(dom.deleteModal);
-    if (state.viewingItemId === targetId || (dom.viewerModal && !dom.viewerModal.hidden)) {
+    if (
+      state.viewingItemId === targetId ||
+      state.inspectingGalleryItemId === targetId ||
+      (dom.viewerModal && !dom.viewerModal.hidden) ||
+      (dom.galleryInspectorModal && !dom.galleryInspectorModal.hidden)
+    ) {
       closeAllViewModals();
     }
 
@@ -11330,7 +11979,7 @@ async function handleRestoreTrashItem(itemId) {
     clearBinGraceForItems([itemId], state.config);
     state.syncStatus = 'synced';
 
-    if (state.viewingItemId === itemId) {
+    if (state.viewingItemId === itemId || state.inspectingGalleryItemId === itemId) {
       closeAllViewModals();
     }
 
@@ -11450,7 +12099,10 @@ async function permanentlyDeleteTrashItems(
     cfg
   );
 
-  if (state.viewingItemId && idSet.has(state.viewingItemId)) {
+  if (
+    (state.viewingItemId && idSet.has(state.viewingItemId)) ||
+    (state.inspectingGalleryItemId && idSet.has(state.inspectingGalleryItemId))
+  ) {
     closeAllViewModals();
   }
 
@@ -11469,9 +12121,12 @@ function openPermanentDeleteModal(action) {
     dom.permanentDeleteTitle.textContent = 'Permanently Delete Item';
     dom.permanentDeleteMessage.textContent = `Permanently delete "${item.title}" from GitHub? This cannot be undone.`;
     if (dom.permanentDeleteSub) {
-      dom.permanentDeleteSub.textContent = item.folderPath
-        ? `All files inside ${item.folderPath}/ will be erased immediately.`
-        : 'This entry will be permanently erased from the Recycle Bin.';
+      const isGallery = (item.originalType || item.type) === 'gallery';
+      dom.permanentDeleteSub.textContent = isGallery && item.filePath
+        ? `Only the single file ${item.filePath} will be erased immediately.`
+        : item.folderPath
+          ? `All files inside ${item.folderPath}/ will be erased immediately.`
+          : 'This entry will be permanently erased from the Recycle Bin.';
       dom.permanentDeleteSub.hidden = false;
     }
     dom.confirmPermanentDeleteLabel.textContent = 'Delete Permanently';
@@ -11602,6 +12257,2074 @@ function bindCodeTextareaHelpers() {
       }
     });
   });
+}
+
+/* ============================================================================
+   Image Gallery Workspace Mode (Cards, Inspector, Single & Bulk Upload, Edit)
+   ============================================================================ */
+
+let gallerySingleTagCombobox = null;
+let galleryBulkTagCombobox = null;
+
+function initGalleryTagComboboxes() {
+  if (
+    dom.galleryTagCombobox &&
+    dom.galleryTagComboboxControl &&
+    dom.galleryTagChipsList &&
+    dom.galleryTagsInput &&
+    dom.galleryTagComboboxMenu
+  ) {
+    gallerySingleTagCombobox = new TagCombobox({
+      rootEl: dom.galleryTagCombobox,
+      controlEl: dom.galleryTagComboboxControl,
+      chipsEl: dom.galleryTagChipsList,
+      inputEl: dom.galleryTagsInput,
+      menuEl: dom.galleryTagComboboxMenu,
+      getWorkspaceTagMap: getWorkspaceTagCountsMap,
+    });
+  }
+  if (
+    dom.galleryBulkTagCombobox &&
+    dom.galleryBulkTagComboboxControl &&
+    dom.galleryBulkTagChipsList &&
+    dom.galleryBulkTagsInput &&
+    dom.galleryBulkTagComboboxMenu
+  ) {
+    galleryBulkTagCombobox = new TagCombobox({
+      rootEl: dom.galleryBulkTagCombobox,
+      controlEl: dom.galleryBulkTagComboboxControl,
+      chipsEl: dom.galleryBulkTagChipsList,
+      inputEl: dom.galleryBulkTagsInput,
+      menuEl: dom.galleryBulkTagComboboxMenu,
+      getWorkspaceTagMap: getWorkspaceTagCountsMap,
+    });
+  }
+}
+
+function getActiveWorkspacePublicCdnUrl() {
+  const ws = getActiveWorkspace();
+  if (!ws || normalizeWorkspaceMode(ws.mode) !== 'gallery') return '';
+  return sanitizePublicCdnUrl(ws.publicCdnUrl || '');
+}
+
+function buildPublicCdnUrlForGalleryItem(item, baseUrl = getActiveWorkspacePublicCdnUrl()) {
+  const safeBase = sanitizePublicCdnUrl(baseUrl);
+  if (!safeBase || !item?.filePath) return '';
+  const encodedPath = encodeRepoPath(item.filePath);
+  if (!encodedPath) return '';
+  return `${safeBase}/${encodedPath}`;
+}
+
+function buildEscapedImgTagForGalleryItem(item, cdnUrl) {
+  const safeSrc = escapeHtml(cdnUrl);
+  const safeAlt = escapeHtml(item.altText || item.title || '');
+  const dims =
+    item.width > 0 && item.height > 0
+      ? ` width="${Math.round(item.width)}" height="${Math.round(item.height)}"`
+      : '';
+  return `<img src="${safeSrc}" alt="${safeAlt}"${dims} loading="lazy" />`;
+}
+
+function deriveTitleFromFilename(filename) {
+  const base = String(filename || '')
+    .replace(/\.[^.]+$/, '')
+    .replace(/[-_]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!base) return 'Untitled Image';
+  return base.replace(/\b[a-z]/g, (ch) => ch.toUpperCase());
+}
+
+function isAcceptedGalleryImageFile(file) {
+  if (!file) return false;
+  const ext = ImageCompressionEngine.sanitizeImageExtension(file);
+  const nameMatch = String(file.name || '').match(/\.([a-zA-Z0-9]+)$/);
+  const allowedExts = new Set(['png', 'jpg', 'jpeg', 'webp', 'svg', 'gif', 'ico']);
+  if (nameMatch && allowedExts.has(nameMatch[1].toLowerCase())) return true;
+  const mime = String(file.type || '').toLowerCase();
+  return (
+    mime === 'image/png' ||
+    mime === 'image/jpeg' ||
+    mime === 'image/jpg' ||
+    mime === 'image/webp' ||
+    mime === 'image/svg+xml' ||
+    mime === 'image/gif' ||
+    mime === 'image/x-icon' ||
+    mime === 'image/vnd.microsoft.icon' ||
+    (mime.startsWith('image/') && allowedExts.has(ext))
+  );
+}
+
+async function getGalleryLockedFormatReason(file) {
+  const ext = ImageCompressionEngine.sanitizeImageExtension(file);
+  const mime = String(file?.type || '').toLowerCase();
+  if (ext === 'svg' || mime === 'image/svg+xml') {
+    return 'SVG · Preserved Original';
+  }
+  if (ext === 'ico' || mime === 'image/x-icon' || mime === 'image/vnd.microsoft.icon') {
+    return 'ICO · Preserved Original';
+  }
+  if (ext === 'gif' || mime === 'image/gif') {
+    return 'GIF · Preserved Original';
+  }
+  if (ext === 'webp' || mime === 'image/webp') {
+    const animated = await ImageCompressionEngine.isAnimatedWebP(file);
+    if (animated) {
+      return 'Animated WebP · Preserved Original';
+    }
+  }
+  return '';
+}
+
+async function extractSvgDimensions(blob) {
+  try {
+    const text = await blob.text();
+    const vbMatch = text.match(/viewBox\s*=\s*["']\s*[-+]?\d*\.?\d+[\s,]+[-+]?\d*\.?\d+[\s,]+([-+]?\d*\.?\d+)[\s,]+([-+]?\d*\.?\d+)\s*["']/i);
+    if (vbMatch) {
+      const w = Math.round(Number(vbMatch[1]));
+      const h = Math.round(Number(vbMatch[2]));
+      if (w > 0 && h > 0) return { width: w, height: h };
+    }
+    const svgTagMatch = text.match(/<svg\b[^>]*>/i);
+    if (svgTagMatch) {
+      const tag = svgTagMatch[0];
+      const wMatch = tag.match(/\bwidth\s*=\s*["']\s*(\d+(?:\.\d+)?)(?:px)?\s*["']/i);
+      const hMatch = tag.match(/\bheight\s*=\s*["']\s*(\d+(?:\.\d+)?)(?:px)?\s*["']/i);
+      if (wMatch && hMatch) {
+        const w = Math.round(Number(wMatch[1]));
+        const h = Math.round(Number(hMatch[1]));
+        if (w > 0 && h > 0) return { width: w, height: h };
+      }
+    }
+  } catch {
+    // Ignore parse errors and fall back to image decoding
+  }
+  return { width: 0, height: 0 };
+}
+
+function measureBlobImageDimensions(blob) {
+  return new Promise((resolve) => {
+    const url = URL.createObjectURL(blob);
+    const img = new Image();
+    img.onload = () => {
+      const width = img.naturalWidth || img.width || 0;
+      const height = img.naturalHeight || img.height || 0;
+      URL.revokeObjectURL(url);
+      resolve({ width, height });
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(url);
+      resolve({ width: 0, height: 0 });
+    };
+    img.src = url;
+  });
+}
+
+async function processGalleryImageFile(rawFile, requestedMode = 'standard') {
+  const ext = ImageCompressionEngine.sanitizeImageExtension(rawFile);
+  const lockedReason = await getGalleryLockedFormatReason(rawFile);
+  const originalSize = rawFile.size || 0;
+
+  let processedBlob = rawFile;
+  let finalExt = ext;
+  let mimeType = rawFile.type || getMimeFromPath(`file.${ext}`);
+  let width = 0;
+  let height = 0;
+  let modeUsed = lockedReason ? 'original' : requestedMode;
+  let statusNote = lockedReason || 'Original file preserved';
+
+  if (!lockedReason) {
+    const prefs = state.imageCompressionPrefs || ImageCompressionEngine.loadPrefs();
+    const res = await ImageCompressionEngine.processImage(rawFile, requestedMode, prefs);
+    processedBlob = res.blob || rawFile;
+    finalExt = getFileExtensionFromPath(res.filename || `file.${ext}`);
+    mimeType = res.mimeType || processedBlob.type || getMimeFromPath(`file.${finalExt}`);
+    width = Number(res.width) || 0;
+    height = Number(res.height) || 0;
+    modeUsed = res.modeUsed || requestedMode;
+    statusNote = res.statusNote || '';
+  }
+
+  if (finalExt === 'svg' || mimeType === 'image/svg+xml') {
+    mimeType = 'image/svg+xml';
+    const svgDims = await extractSvgDimensions(processedBlob);
+    width = svgDims.width;
+    height = svgDims.height;
+  }
+
+  if (width <= 0 || height <= 0) {
+    const measured = await measureBlobImageDimensions(processedBlob);
+    width = measured.width;
+    height = measured.height;
+  }
+
+  const format = getGalleryFormatFromExt(finalExt);
+  const orientation = computeGalleryOrientation(width, height);
+  const finalSize = processedBlob.size || originalSize;
+  const objectUrl = URL.createObjectURL(processedBlob);
+
+  return {
+    blob: processedBlob,
+    objectUrl,
+    ext: finalExt,
+    format,
+    mimeType,
+    width,
+    height,
+    orientation,
+    originalSize,
+    finalSize,
+    modeUsed,
+    lockedReason,
+    statusNote,
+  };
+}
+
+async function resolveGalleryBlob(item) {
+  if (!item?.filePath) return null;
+  const entry = await fetchImageEntryFromGitHub(
+    item.filePath,
+    getItemImageVersionStamp(item),
+    state.config
+  );
+  return entry?.blob || null;
+}
+
+async function downloadGalleryImage(item) {
+  if (!item) return;
+  try {
+    const blob = await resolveGalleryBlob(item);
+    if (!blob) {
+      showToast('Download failed', 'Could not fetch this image from GitHub.', 'error');
+      return;
+    }
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = item.fileName || `${slugify(item.title)}.${String(item.format || 'webp').toLowerCase()}`;
+    a.style.display = 'none';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 5000);
+    showToast('Download started', item.fileName || item.title, 'success', 2400);
+  } catch (err) {
+    showToast('Download failed', err.message, 'error');
+  }
+}
+
+async function copyGallerySvgCode(item) {
+  if (!item) return;
+  try {
+    const blob = await resolveGalleryBlob(item);
+    if (!blob) {
+      showToast('Copy failed', 'Could not load SVG file from GitHub.', 'error');
+      return;
+    }
+    const svgText = await blob.text();
+    const ok = await copyTextToClipboard(svgText);
+    if (ok) {
+      showToast('SVG code copied', `Copied raw <svg> markup for "${item.title}".`, 'success', 2600);
+    } else {
+      showToast('Copy failed', 'Clipboard write permission was denied.', 'warning');
+    }
+  } catch (err) {
+    showToast('Copy failed', err.message, 'error');
+  }
+}
+
+function convertBlobToPngBlob(blob) {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(blob);
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const w = img.naturalWidth || img.width || 512;
+        const h = img.naturalHeight || img.height || 512;
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          URL.revokeObjectURL(url);
+          reject(new Error('Canvas context unavailable'));
+          return;
+        }
+        ctx.drawImage(img, 0, 0, w, h);
+        canvas.toBlob((pngBlob) => {
+          URL.revokeObjectURL(url);
+          if (pngBlob) resolve(pngBlob);
+          else reject(new Error('PNG conversion failed'));
+        }, 'image/png');
+      } catch (err) {
+        URL.revokeObjectURL(url);
+        reject(err);
+      }
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(url);
+      reject(new Error('Could not decode image for clipboard copy'));
+    };
+    img.src = url;
+  });
+}
+
+async function copyGalleryImageToClipboard(item) {
+  if (!item) return;
+  if (!navigator.clipboard || typeof navigator.clipboard.write !== 'function' || typeof ClipboardItem === 'undefined') {
+    showToast(
+      'Clipboard image copy unsupported',
+      'Your browser does not allow writing image blobs directly. Use Download instead.',
+      'warning',
+      4200
+    );
+    return;
+  }
+  try {
+    const blob = await resolveGalleryBlob(item);
+    if (!blob) {
+      showToast('Copy failed', 'Could not load image from GitHub.', 'error');
+      return;
+    }
+    const pngBlob = blob.type === 'image/png' ? blob : await convertBlobToPngBlob(blob);
+    await navigator.clipboard.write([new ClipboardItem({ 'image/png': pngBlob })]);
+    showToast('Image copied', `"${item.title}" copied to clipboard as PNG.`, 'success', 2600);
+  } catch (err) {
+    showToast(
+      'Could not copy image',
+      err?.message || 'Clipboard permission denied — try Download instead.',
+      'warning',
+      4200
+    );
+  }
+}
+
+function buildGalleryCard(item) {
+  const card = document.createElement('article');
+  card.className = 'gallery-card';
+
+  const fmt = String(item.format || 'IMG').toUpperCase();
+  const isVectorOrSmallIcon =
+    fmt === 'SVG' ||
+    fmt === 'ICO' ||
+    (item.width > 0 && item.height > 0 && item.width <= 260 && item.height <= 260);
+
+  const media = document.createElement('div');
+  media.className = `gallery-card-media bg-checker${isVectorOrSmallIcon ? ' is-vector-or-icon' : ''}`;
+  media.setAttribute('role', 'button');
+  media.setAttribute('tabindex', '0');
+  media.setAttribute('aria-label', `Inspect ${item.title}`);
+  media.addEventListener('click', () => openGalleryInspectorModal(item.id));
+  media.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      openGalleryInspectorModal(item.id);
+    }
+  });
+
+  // Compact top-right format / dimensions badge
+  const badge = document.createElement('span');
+  badge.className = 'gallery-card-badge tabular-nums';
+  badge.textContent =
+    item.width > 0 && item.height > 0 ? `${fmt} · ${item.width}×${item.height}` : fmt;
+  media.appendChild(badge);
+
+  // Image mounting + lazy load with IndexedDB cache
+  const mountImg = (resolvedUrl) => {
+    const sk = media.querySelector('.gallery-card-skeleton');
+    if (sk) sk.remove();
+    const img = document.createElement('img');
+    img.className = 'gallery-card-img';
+    img.src = resolvedUrl;
+    img.alt = item.altText || item.title;
+    img.loading = 'lazy';
+    img.decoding = 'async';
+    img.setAttribute('referrerpolicy', 'no-referrer');
+    img.addEventListener('error', () => {
+      img.remove();
+      const fb = document.createElement('div');
+      fb.className = 'gallery-card-fallback';
+      fb.textContent = item.fileName || fmt;
+      media.appendChild(fb);
+    });
+    media.insertBefore(img, badge);
+  };
+
+  const syncUrl = getCachedItemImageUrlSync(item);
+  if (syncUrl) {
+    mountImg(syncUrl);
+  } else {
+    const skeleton = document.createElement('div');
+    skeleton.className = 'gallery-card-skeleton';
+    skeleton.setAttribute('aria-hidden', 'true');
+    media.insertBefore(skeleton, badge);
+
+    const startLazyLoad = () => {
+      resolveItemImageObjectUrl(item).then((resolvedUrl) => {
+        if (!media.isConnected) return;
+        if (!resolvedUrl) {
+          const sk = media.querySelector('.gallery-card-skeleton');
+          if (sk) sk.remove();
+          const fb = document.createElement('div');
+          fb.className = 'gallery-card-fallback';
+          fb.textContent = item.fileName || fmt;
+          media.insertBefore(fb, badge);
+          return;
+        }
+        mountImg(resolvedUrl);
+      });
+    };
+
+    if (cardImageObserver) {
+      cardLazyLoaderMap.set(media, startLazyLoad);
+      cardImageObserver.observe(media);
+    } else {
+      startLazyLoad();
+    }
+  }
+
+  // Smooth Hover Action Overlay (Download, Quick Copy, optional Copy URL, Inspect)
+  const overlay = document.createElement('div');
+  overlay.className = 'gallery-card-overlay';
+
+  const overlayActions = document.createElement('div');
+  overlayActions.className = 'gallery-overlay-actions';
+
+  const dlBtn = document.createElement('button');
+  dlBtn.type = 'button';
+  dlBtn.className = 'gallery-overlay-btn';
+  dlBtn.title = `Download ${item.fileName || item.title}`;
+  dlBtn.appendChild(
+    createSvgIcon(
+      [
+        ['path', { d: 'M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4' }],
+        ['polyline', { points: '7 10 12 15 17 10' }],
+        ['line', { x1: '12', y1: '15', x2: '12', y2: '3' }],
+      ],
+      { size: 13 }
+    )
+  );
+  const dlText = document.createElement('span');
+  dlText.textContent = 'Download';
+  dlBtn.appendChild(dlText);
+  dlBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    downloadGalleryImage(item);
+  });
+  overlayActions.appendChild(dlBtn);
+
+  const quickCopyBtn = document.createElement('button');
+  quickCopyBtn.type = 'button';
+  quickCopyBtn.className = 'gallery-overlay-btn';
+  quickCopyBtn.appendChild(
+    createSvgIcon(
+      [
+        ['rect', { x: '9', y: '9', width: '13', height: '13', rx: '2', ry: '2' }],
+        ['path', { d: 'M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1' }],
+      ],
+      { size: 13 }
+    )
+  );
+  const copyText = document.createElement('span');
+  copyText.textContent = fmt === 'SVG' ? 'Copy SVG' : 'Copy';
+  quickCopyBtn.appendChild(copyText);
+  quickCopyBtn.title = fmt === 'SVG' ? 'Copy raw SVG code' : 'Copy image to clipboard';
+  quickCopyBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (fmt === 'SVG') {
+      copyGallerySvgCode(item);
+    } else {
+      copyGalleryImageToClipboard(item);
+    }
+  });
+  overlayActions.appendChild(quickCopyBtn);
+
+  const cdnUrl = buildPublicCdnUrlForGalleryItem(item);
+  if (cdnUrl) {
+    const copyUrlBtn = document.createElement('button');
+    copyUrlBtn.type = 'button';
+    copyUrlBtn.className = 'gallery-overlay-btn';
+    copyUrlBtn.title = 'Copy Public CDN URL';
+    const urlText = document.createElement('span');
+    urlText.textContent = 'URL';
+    copyUrlBtn.appendChild(urlText);
+    copyUrlBtn.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      const ok = await copyTextToClipboard(cdnUrl);
+      if (ok) showToast('CDN URL copied', cdnUrl, 'success', 2600);
+    });
+    overlayActions.appendChild(copyUrlBtn);
+  }
+
+  const inspectBtn = document.createElement('button');
+  inspectBtn.type = 'button';
+  inspectBtn.className = 'gallery-overlay-btn';
+  inspectBtn.title = 'Inspect image details';
+  const inspectText = document.createElement('span');
+  inspectText.textContent = 'Inspect';
+  inspectBtn.appendChild(inspectText);
+  inspectBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    openGalleryInspectorModal(item.id);
+  });
+  overlayActions.appendChild(inspectBtn);
+
+  overlay.appendChild(overlayActions);
+  media.appendChild(overlay);
+  card.appendChild(media);
+
+  // Ultra-Clean 1-Line Card Footer: Title + icon-only Edit & Delete
+  const footer = document.createElement('div');
+  footer.className = 'gallery-card-footer';
+
+  const titleEl = document.createElement('h3');
+  titleEl.className = 'gallery-card-title';
+  titleEl.textContent = item.title;
+  titleEl.title = item.title;
+  titleEl.addEventListener('click', () => openGalleryInspectorModal(item.id));
+  footer.appendChild(titleEl);
+
+  const actions = document.createElement('div');
+  actions.className = 'gallery-card-footer-actions';
+
+  const editBtn = document.createElement('button');
+  editBtn.type = 'button';
+  editBtn.className = 'card-icon-action';
+  editBtn.setAttribute('aria-label', `Edit ${item.title}`);
+  editBtn.title = 'Edit image';
+  editBtn.appendChild(
+    createSvgIcon(
+      [
+        ['path', { d: 'M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7' }],
+        ['path', { d: 'M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z' }],
+      ],
+      { size: 14 }
+    )
+  );
+  editBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    openGalleryEditModal(item.id);
+  });
+
+  const delBtn = document.createElement('button');
+  delBtn.type = 'button';
+  delBtn.className = 'card-icon-action is-danger';
+  delBtn.setAttribute('aria-label', `Move ${item.title} to Recycle Bin`);
+  delBtn.title = 'Move to Recycle Bin';
+  delBtn.appendChild(
+    createSvgIcon(
+      [
+        ['polyline', { points: '3 6 5 6 21 6' }],
+        ['path', { d: 'M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2' }],
+      ],
+      { size: 14 }
+    )
+  );
+  delBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    openDeleteModal(item.id);
+  });
+
+  actions.appendChild(editBtn);
+  actions.appendChild(delBtn);
+  footer.appendChild(actions);
+  card.appendChild(footer);
+
+  return card;
+}
+
+/* ============================================================================
+   Gallery Image Inspector Modal (z-index: 1000)
+   ============================================================================ */
+
+function setInspectorBgMode(bgMode) {
+  const valid = bgMode === 'dark' || bgMode === 'light' ? bgMode : 'checker';
+  state.inspectorBgMode = valid;
+  if (dom.inspectorStage) {
+    dom.inspectorStage.classList.toggle('bg-checker', valid === 'checker');
+    dom.inspectorStage.classList.toggle('bg-dark', valid === 'dark');
+    dom.inspectorStage.classList.toggle('bg-light', valid === 'light');
+  }
+  if (dom.galleryInspectorModal) {
+    dom.galleryInspectorModal.querySelectorAll('[data-inspector-bg]').forEach((btn) => {
+      const active = btn.getAttribute('data-inspector-bg') === valid;
+      btn.classList.toggle('is-active', active);
+      btn.setAttribute('aria-pressed', String(active));
+    });
+  }
+}
+
+function setInspectorZoomed(zoomed) {
+  state.inspectorZoomed = Boolean(zoomed);
+  if (dom.inspectorStageScroll) {
+    dom.inspectorStageScroll.classList.toggle('is-zoomed', state.inspectorZoomed);
+  }
+  if (dom.inspectorZoomBtn) {
+    dom.inspectorZoomBtn.classList.toggle('is-active', state.inspectorZoomed);
+    dom.inspectorZoomBtn.setAttribute('aria-pressed', String(state.inspectorZoomed));
+  }
+  if (dom.inspectorZoomLabel) {
+    dom.inspectorZoomLabel.textContent = state.inspectorZoomed ? 'Fit View' : 'Zoom 100%';
+  }
+}
+
+function setInspectorFullscreen(full) {
+  state.inspectorFullscreen = Boolean(full);
+  if (dom.galleryInspectorModal) {
+    dom.galleryInspectorModal.classList.toggle('is-inspector-fullscreen', state.inspectorFullscreen);
+  }
+  if (dom.inspectorFullscreenBtn) {
+    dom.inspectorFullscreenBtn.setAttribute('aria-pressed', String(state.inspectorFullscreen));
+  }
+  if (dom.inspectorFullscreenLabel) {
+    dom.inspectorFullscreenLabel.textContent = state.inspectorFullscreen ? 'Exit Fullscreen' : 'Fullscreen';
+  }
+}
+
+async function openGalleryInspectorModal(itemId, { fromTrash = false } = {}) {
+  const item = fromTrash
+    ? findTrashItemById(itemId) || findLoadedItemById(itemId)
+    : findItemAnywhereById(itemId);
+  if (!item) return;
+
+  if (fromTrash && dom.settingsModal && !dom.settingsModal.hidden) {
+    state.reopenSettingsTrashAfterViewer = true;
+    closeModal(dom.settingsModal, { deferScrollUnlock: true });
+  }
+
+  state.inspectingGalleryItemId = item.id;
+  state.inspectingGalleryIsTrash = Boolean(fromTrash || item.isBinned);
+  state.inspectorImageUrl = '';
+  state.inspectorImageBlob = null;
+
+  setInspectorFullscreen(false);
+  setInspectorZoomed(false);
+  setInspectorBgMode(state.inspectorBgMode || 'checker');
+
+  const fmt = String(item.format || 'IMG').toUpperCase();
+  const orient = item.orientation || computeGalleryOrientation(item.width, item.height);
+  const dimsText = item.width > 0 && item.height > 0 ? `${item.width} × ${item.height} px` : 'Unknown';
+
+  if (dom.inspectorFormatBadge) dom.inspectorFormatBadge.textContent = fmt;
+  if (dom.inspectorCategoryBadge) dom.inspectorCategoryBadge.textContent = normalizeCategoryName(item.category);
+  if (dom.inspectorTrashBadge) dom.inspectorTrashBadge.hidden = !state.inspectingGalleryIsTrash;
+  if (dom.inspectorTitle) dom.inspectorTitle.textContent = item.title;
+  if (dom.inspectorSubtitle) {
+    const parts = [
+      item.fileName || '',
+      item.width > 0 && item.height > 0 ? `${item.width}×${item.height}` : '',
+      item.sizeBytes ? formatFileSize(item.sizeBytes) : '',
+      formatDate(item.updatedAt || item.createdAt),
+    ].filter(Boolean);
+    dom.inspectorSubtitle.textContent = parts.join(' · ');
+  }
+
+  // Toggle normal vs Recycle Bin header buttons
+  if (dom.inspectorEditBtn) dom.inspectorEditBtn.hidden = state.inspectingGalleryIsTrash;
+  if (dom.inspectorDeleteBtn) dom.inspectorDeleteBtn.hidden = state.inspectingGalleryIsTrash;
+  if (dom.inspectorRestoreBtn) dom.inspectorRestoreBtn.hidden = !state.inspectingGalleryIsTrash;
+  if (dom.inspectorPermDeleteBtn) dom.inspectorPermDeleteBtn.hidden = !state.inspectingGalleryIsTrash;
+
+  // Metadata specs
+  if (dom.inspectorMetaFormat) dom.inspectorMetaFormat.textContent = fmt;
+  if (dom.inspectorMetaDimensions) dom.inspectorMetaDimensions.textContent = dimsText;
+  if (dom.inspectorMetaOrientation) dom.inspectorMetaOrientation.textContent = orient;
+  if (dom.inspectorMetaSize) dom.inspectorMetaSize.textContent = item.sizeBytes ? formatFileSize(item.sizeBytes) : '—';
+  if (dom.inspectorRepoPath) dom.inspectorRepoPath.textContent = item.filePath || '—';
+
+  // Conditional SVG Code button
+  if (dom.inspectorCopySvgBtn) {
+    dom.inspectorCopySvgBtn.hidden = fmt !== 'SVG';
+  }
+
+  // Conditional Public CDN buttons (ONLY when active workspace has valid publicCdnUrl)
+  const cdnUrl = buildPublicCdnUrlForGalleryItem(item);
+  if (dom.inspectorCdnActions) {
+    dom.inspectorCdnActions.hidden = !cdnUrl;
+  }
+
+  // Alt text
+  if (dom.inspectorAltBlock && dom.inspectorAltText) {
+    const hasAlt = Boolean(item.altText && item.altText.trim());
+    dom.inspectorAltBlock.hidden = !hasAlt;
+    dom.inspectorAltText.textContent = hasAlt ? item.altText : '';
+  }
+
+  // Tags
+  if (dom.inspectorTagsBlock && dom.inspectorTagsList) {
+    dom.inspectorTagsList.textContent = '';
+    const tags = Array.isArray(item.tags) ? item.tags : [];
+    dom.inspectorTagsBlock.hidden = tags.length === 0;
+    tags.forEach((tag) => {
+      const chip = document.createElement('span');
+      chip.className = 'tag-chip';
+      chip.textContent = `#${tag}`;
+      dom.inspectorTagsList.appendChild(chip);
+    });
+  }
+
+  // Notes
+  if (dom.inspectorNotesBlock && dom.inspectorNotesText) {
+    const hasNotes = Boolean(item.notes && item.notes.trim());
+    dom.inspectorNotesBlock.hidden = !hasNotes;
+    dom.inspectorNotesText.textContent = hasNotes ? item.notes : '';
+  }
+
+  // Load image into visual stage
+  if (dom.inspectorImage) {
+    dom.inspectorImage.src = '';
+    dom.inspectorImage.alt = item.altText || item.title;
+    dom.inspectorImage.hidden = true;
+  }
+  if (dom.inspectorStageLoading) dom.inspectorStageLoading.hidden = false;
+
+  openModal(dom.galleryInspectorModal);
+
+  try {
+    const entry = await fetchImageEntryFromGitHub(
+      item.filePath,
+      getItemImageVersionStamp(item),
+      state.config
+    );
+    if (state.inspectingGalleryItemId !== item.id) return;
+    if (dom.inspectorStageLoading) dom.inspectorStageLoading.hidden = true;
+    if (entry?.objectUrl && dom.inspectorImage) {
+      state.inspectorImageUrl = entry.objectUrl;
+      state.inspectorImageBlob = entry.blob || null;
+      dom.inspectorImage.src = entry.objectUrl;
+      dom.inspectorImage.hidden = false;
+    }
+  } catch {
+    if (state.inspectingGalleryItemId === item.id && dom.inspectorStageLoading) {
+      dom.inspectorStageLoading.hidden = true;
+    }
+  }
+}
+
+/* ============================================================================
+   Gallery Upload Modal (Single + Bulk Tabs) & Edit Gallery Image Modal
+   ============================================================================ */
+
+function populateGalleryCategorySelect(selectEl, selectedCategory = DEFAULT_CATEGORY) {
+  if (!selectEl) return;
+  const normalizedSelected = normalizeCategoryName(selectedCategory);
+  const categories = getCategoriesForType('gallery', normalizedSelected);
+  selectEl.textContent = '';
+
+  const defaultOpt = document.createElement('option');
+  defaultOpt.value = DEFAULT_CATEGORY;
+  defaultOpt.textContent = 'Uncategorized (Default)';
+  selectEl.appendChild(defaultOpt);
+
+  categories.forEach((cat) => {
+    const opt = document.createElement('option');
+    opt.value = cat;
+    opt.textContent = cat;
+    selectEl.appendChild(opt);
+  });
+
+  const addOpt = document.createElement('option');
+  addOpt.value = ADD_NEW_CATEGORY_VALUE;
+  addOpt.textContent = '+ Add New Category';
+  selectEl.appendChild(addOpt);
+
+  const exists = Array.from(selectEl.options).some((opt) => opt.value === normalizedSelected);
+  selectEl.value = exists ? normalizedSelected : DEFAULT_CATEGORY;
+}
+
+function revokeGallerySingleAsset() {
+  if (state.gallerySingleAsset?.objectUrl) {
+    try {
+      URL.revokeObjectURL(state.gallerySingleAsset.objectUrl);
+    } catch {
+      // Ignore
+    }
+  }
+  state.gallerySingleAsset = null;
+}
+
+function revokeGalleryBulkQueueUrls() {
+  (state.galleryBulkQueue || []).forEach((entry) => {
+    if (entry.asset?.objectUrl) {
+      try {
+        URL.revokeObjectURL(entry.asset.objectUrl);
+      } catch {
+        // Ignore
+      }
+    }
+  });
+  state.galleryBulkQueue = [];
+}
+
+function cleanupGalleryUploadModalState() {
+  revokeGallerySingleAsset();
+  revokeGalleryBulkQueueUrls();
+  state.gallerySingleRawFile = null;
+  state.gallerySingleLockedReason = '';
+  if (dom.gallerySingleFileInput) dom.gallerySingleFileInput.value = '';
+  if (dom.galleryBulkFileInput) dom.galleryBulkFileInput.value = '';
+  if (dom.gallerySinglePreviewImg) dom.gallerySinglePreviewImg.src = '';
+  if (dom.gallerySinglePreviewBox) dom.gallerySinglePreviewBox.hidden = true;
+  if (dom.galleryBulkQueueList) {
+    dom.galleryBulkQueueList.textContent = '';
+    dom.galleryBulkQueueList.hidden = true;
+  }
+  if (dom.galleryBulkEmptyState) dom.galleryBulkEmptyState.hidden = false;
+  if (dom.galleryBulkClearQueueBtn) dom.galleryBulkClearQueueBtn.hidden = true;
+  if (dom.galleryBulkQueueSummary) dom.galleryBulkQueueSummary.textContent = '0 images queued';
+  if (dom.galleryBulkProgressBox) dom.galleryBulkProgressBox.hidden = true;
+  if (dom.galleryBulkTabCount) dom.galleryBulkTabCount.hidden = true;
+  if (dom.galleryCustomCategoryBox) dom.galleryCustomCategoryBox.hidden = true;
+  if (dom.galleryBulkCustomCategoryBox) dom.galleryBulkCustomCategoryBox.hidden = true;
+}
+
+function updateGalleryTargetPathPreview() {
+  if (!dom.galleryTargetPathPreview) return;
+  const editingId = dom.editingGalleryItemId?.value.trim() || '';
+  const editingItem = editingId ? findLoadedItemById(editingId) : null;
+  const category =
+    dom.galleryCategorySelect?.value && dom.galleryCategorySelect.value !== ADD_NEW_CATEGORY_VALUE
+      ? dom.galleryCategorySelect.value
+      : state.gallerySingleLastCategory || DEFAULT_CATEGORY;
+  const titleVal = dom.galleryTitleInput?.value.trim() || editingItem?.title || 'image';
+
+  // If editing metadata-only (same category and no replacement file), keep exact existing filePath
+  if (
+    editingItem &&
+    !state.gallerySingleAsset &&
+    normalizeCategoryName(category) === normalizeCategoryName(editingItem.category)
+  ) {
+    dom.galleryTargetPathPreview.textContent = editingItem.filePath || 'gallery/uncategorized/image.webp';
+    return;
+  }
+
+  const ext =
+    state.gallerySingleAsset?.ext ||
+    (editingItem ? getFileExtensionFromPath(editingItem.fileName || editingItem.filePath) : 'webp');
+  const activeItems = state.itemsByType.gallery || [];
+  const { filePath } = buildUniqueGalleryFilePath(
+    category,
+    titleVal,
+    ext,
+    activeItems,
+    state.trashItems || [],
+    editingId || null
+  );
+  dom.galleryTargetPathPreview.textContent = filePath;
+}
+
+function syncGallerySingleModeButtons({ lockedReason = '', processing = false } = {}) {
+  if (!dom.gallerySingleModeSwitcher) return;
+  const isLocked = Boolean(lockedReason);
+  const effectiveMode = isLocked ? 'original' : state.gallerySingleMode || 'standard';
+
+  dom.gallerySingleModeSwitcher.querySelectorAll('[data-gallery-single-mode]').forEach((btn) => {
+    const mode = btn.getAttribute('data-gallery-single-mode');
+    const active = mode === effectiveMode;
+    const lockedDisabled = isLocked && mode !== 'original';
+    btn.classList.toggle('is-active', active);
+    btn.classList.toggle('is-locked-disabled', lockedDisabled);
+    btn.classList.toggle('is-processing', Boolean(processing) && !lockedDisabled);
+    btn.setAttribute('aria-pressed', String(active));
+    btn.disabled = Boolean(processing) || lockedDisabled;
+    if (lockedDisabled) {
+      btn.title = `Preserved Original — ${lockedReason}`;
+    } else {
+      btn.removeAttribute('title');
+    }
+  });
+
+  if (dom.gallerySingleLockedPill) {
+    if (isLocked) {
+      dom.gallerySingleLockedPill.textContent = `Preserved Original · ${lockedReason}`;
+      dom.gallerySingleLockedPill.title = lockedReason;
+      dom.gallerySingleLockedPill.hidden = false;
+    } else {
+      dom.gallerySingleLockedPill.hidden = true;
+      dom.gallerySingleLockedPill.removeAttribute('title');
+    }
+  }
+}
+
+function syncGalleryBulkModeButtons() {
+  if (!dom.galleryBulkModeGroup) return;
+  dom.galleryBulkModeGroup.querySelectorAll('[data-gallery-bulk-mode]').forEach((btn) => {
+    const active = btn.getAttribute('data-gallery-bulk-mode') === state.galleryBulkMode;
+    btn.classList.toggle('is-active', active);
+    btn.setAttribute('aria-pressed', String(active));
+  });
+}
+
+function switchGalleryUploadTab(tab) {
+  const nextTab = tab === 'bulk' ? 'bulk' : 'single';
+  state.galleryUploadTab = nextTab;
+  if (dom.galleryTabSingleBtn) {
+    dom.galleryTabSingleBtn.classList.toggle('is-active', nextTab === 'single');
+    dom.galleryTabSingleBtn.setAttribute('aria-selected', String(nextTab === 'single'));
+  }
+  if (dom.galleryTabBulkBtn) {
+    dom.galleryTabBulkBtn.classList.toggle('is-active', nextTab === 'bulk');
+    dom.galleryTabBulkBtn.setAttribute('aria-selected', String(nextTab === 'bulk'));
+  }
+  if (dom.gallerySingleForm) dom.gallerySingleForm.hidden = nextTab !== 'single';
+  if (dom.galleryBulkForm) dom.galleryBulkForm.hidden = nextTab !== 'bulk';
+  if (dom.gallerySubmitSingleBtn) dom.gallerySubmitSingleBtn.hidden = nextTab !== 'single';
+  if (dom.gallerySubmitBulkBtn) dom.gallerySubmitBulkBtn.hidden = nextTab !== 'bulk';
+}
+
+function openGalleryUploadModal({ tab = 'single' } = {}) {
+  closeMobileSidebar();
+  closeAllViewModals({ preserveScrollLock: true });
+  if (!ensureWriteAccessOrPrompt()) {
+    syncBodyScrollLock();
+    return;
+  }
+
+  cleanupGalleryUploadModalState();
+  dom.gallerySingleForm?.reset();
+  dom.galleryBulkForm?.reset();
+  if (dom.editingGalleryItemId) dom.editingGalleryItemId.value = '';
+  if (dom.galleryFileReqMark) dom.galleryFileReqMark.hidden = false;
+  if (dom.galleryUploadTabs) dom.galleryUploadTabs.hidden = false;
+  if (dom.galleryUploadModalTitle) dom.galleryUploadModalTitle.textContent = 'Add Images';
+  if (dom.galleryUploadModalSubtitle) {
+    dom.galleryUploadModalSubtitle.textContent = `Uploads into flat category folders under gallery/ and updates gallery/index.json in ${state.config.owner}/${state.config.repo}.`;
+  }
+  if (dom.gallerySingleDropzoneLabel) {
+    dom.gallerySingleDropzoneLabel.textContent = 'Click, drag & drop, or press Ctrl+V to select an image';
+  }
+  if (dom.gallerySubmitSingleLabel) dom.gallerySubmitSingleLabel.textContent = 'Upload & Push to GitHub';
+  if (dom.gallerySubmitBulkLabel) dom.gallerySubmitBulkLabel.textContent = 'Upload All to GitHub';
+  if (dom.gallerySubmitBulkBtn) dom.gallerySubmitBulkBtn.disabled = true;
+
+  const savedPrefs = state.imageCompressionPrefs || ImageCompressionEngine.loadPrefs();
+  state.gallerySingleMode = savedPrefs.mode || 'standard';
+  state.galleryBulkMode = savedPrefs.mode || 'standard';
+  syncGallerySingleModeButtons();
+  syncGalleryBulkModeButtons();
+
+  const initialCat = state.activeCategory !== 'all' ? state.activeCategory : DEFAULT_CATEGORY;
+  state.gallerySingleLastCategory = initialCat;
+  state.galleryBulkLastCategory = initialCat;
+  populateGalleryCategorySelect(dom.galleryCategorySelect, initialCat);
+  populateGalleryCategorySelect(dom.galleryBulkCategorySelect, initialCat);
+
+  if (gallerySingleTagCombobox) {
+    gallerySingleTagCombobox.setTags([]);
+    gallerySingleTagCombobox.clearInput();
+    gallerySingleTagCombobox.close();
+  }
+  if (galleryBulkTagCombobox) {
+    galleryBulkTagCombobox.setTags([]);
+    galleryBulkTagCombobox.clearInput();
+    galleryBulkTagCombobox.close();
+  }
+
+  updateGalleryTargetPathPreview();
+  switchGalleryUploadTab(tab);
+  openModal(dom.galleryUploadModal);
+}
+
+async function openGalleryEditModal(itemId) {
+  closeAllViewModals({ preserveScrollLock: true });
+  if (!ensureWriteAccessOrPrompt()) {
+    syncBodyScrollLock();
+    return;
+  }
+
+  const item = findLoadedItemById(itemId);
+  if (!item || item.type !== 'gallery') {
+    syncBodyScrollLock();
+    return;
+  }
+
+  cleanupGalleryUploadModalState();
+  dom.gallerySingleForm?.reset();
+  if (dom.editingGalleryItemId) dom.editingGalleryItemId.value = item.id;
+  if (dom.galleryFileReqMark) dom.galleryFileReqMark.hidden = true;
+  if (dom.galleryUploadTabs) dom.galleryUploadTabs.hidden = true;
+  if (dom.galleryUploadModalTitle) dom.galleryUploadModalTitle.textContent = 'Edit Gallery Image';
+  if (dom.galleryUploadModalSubtitle) {
+    dom.galleryUploadModalSubtitle.textContent = `Editing "${item.filePath}" on branch "${state.config.branch}".`;
+  }
+  if (dom.gallerySingleDropzoneLabel) {
+    dom.gallerySingleDropzoneLabel.textContent = 'Optional: click, drop, or press Ctrl+V to replace the image file';
+  }
+  if (dom.gallerySubmitSingleLabel) dom.gallerySubmitSingleLabel.textContent = 'Save Changes to GitHub';
+
+  const savedPrefs = state.imageCompressionPrefs || ImageCompressionEngine.loadPrefs();
+  state.gallerySingleMode = savedPrefs.mode || 'standard';
+  syncGallerySingleModeButtons();
+
+  if (dom.galleryTitleInput) dom.galleryTitleInput.value = item.title || '';
+  if (dom.galleryAltTextInput) dom.galleryAltTextInput.value = item.altText || '';
+  if (dom.galleryNotesInput) dom.galleryNotesInput.value = item.notes || '';
+  state.gallerySingleLastCategory = normalizeCategoryName(item.category);
+  populateGalleryCategorySelect(dom.galleryCategorySelect, state.gallerySingleLastCategory);
+
+  if (gallerySingleTagCombobox) {
+    gallerySingleTagCombobox.setTags(item.tags || []);
+    gallerySingleTagCombobox.clearInput();
+    gallerySingleTagCombobox.close();
+  }
+
+  // Show current existing image preview cleanly
+  if (dom.gallerySinglePreviewBox) {
+    dom.gallerySinglePreviewBox.hidden = false;
+    if (dom.gallerySinglePreviewName) dom.gallerySinglePreviewName.textContent = item.fileName || item.title;
+    if (dom.gallerySinglePreviewMeta) {
+      const dims = item.width > 0 && item.height > 0 ? `${item.width}×${item.height}px` : '';
+      dom.gallerySinglePreviewMeta.textContent = [
+        item.format || '',
+        dims,
+        item.sizeBytes ? formatFileSize(item.sizeBytes) : '',
+        'Current image on GitHub',
+      ]
+        .filter(Boolean)
+        .join(' · ');
+    }
+    if (dom.gallerySingleLockedPill) dom.gallerySingleLockedPill.hidden = true;
+    if (dom.gallerySingleModeSwitcher) dom.gallerySingleModeSwitcher.hidden = true;
+    const cachedUrl = getCachedItemImageUrlSync(item);
+    if (cachedUrl && dom.gallerySinglePreviewImg) {
+      dom.gallerySinglePreviewImg.src = cachedUrl;
+    } else {
+      resolveItemImageObjectUrl(item).then((url) => {
+        if (url && dom.gallerySinglePreviewImg && dom.editingGalleryItemId?.value === item.id && !state.gallerySingleAsset) {
+          dom.gallerySinglePreviewImg.src = url;
+        }
+      });
+    }
+  }
+
+  updateGalleryTargetPathPreview();
+  switchGalleryUploadTab('single');
+  openModal(dom.galleryUploadModal);
+  dom.galleryTitleInput?.focus();
+}
+
+async function handleGallerySingleFileSelected(file, { source = 'picker' } = {}) {
+  if (!file) return;
+  if (!isAcceptedGalleryImageFile(file)) {
+    showToast(
+      'Unsupported image format',
+      'Supported formats: PNG, JPG, WEBP, SVG, GIF, ICO.',
+      'warning'
+    );
+    return;
+  }
+  if (file.size > MAX_GALLERY_IMAGE_BYTES) {
+    showToast(
+      'File exceeds 25 MB limit',
+      `"${file.name}" is ${formatFileSize(file.size)}. Maximum allowed size is 25 MB.`,
+      'error'
+    );
+    return;
+  }
+
+  state.gallerySingleRawFile = file;
+  if (dom.galleryTitleInput && !dom.galleryTitleInput.value.trim()) {
+    const fallbackTitle =
+      source === 'paste' && (!file.name || /^image\./i.test(file.name))
+        ? `Pasted Image ${new Date().toISOString().slice(11, 19).replace(/:/g, '')}`
+        : deriveTitleFromFilename(file.name);
+    dom.galleryTitleInput.value = fallbackTitle;
+  }
+
+  await reprocessGallerySingleFile(state.gallerySingleMode);
+}
+
+async function reprocessGallerySingleFile(requestedMode) {
+  const rawFile = state.gallerySingleRawFile;
+  if (!rawFile) return;
+  state.gallerySingleMode = requestedMode;
+  syncGallerySingleModeButtons({ processing: true });
+
+  const seq = ++state.gallerySingleSeq;
+  if (dom.gallerySinglePreviewBox) dom.gallerySinglePreviewBox.hidden = false;
+  if (dom.gallerySingleModeSwitcher) dom.gallerySingleModeSwitcher.hidden = false;
+  if (dom.gallerySinglePreviewMeta) dom.gallerySinglePreviewMeta.textContent = 'Processing image...';
+
+  try {
+    const asset = await processGalleryImageFile(rawFile, requestedMode);
+    if (seq !== state.gallerySingleSeq) {
+      URL.revokeObjectURL(asset.objectUrl);
+      return;
+    }
+
+    revokeGallerySingleAsset();
+    state.gallerySingleAsset = asset;
+    state.gallerySingleLockedReason = asset.lockedReason || '';
+    if (asset.lockedReason) {
+      state.gallerySingleMode = 'original';
+    }
+
+    if (dom.gallerySinglePreviewImg) dom.gallerySinglePreviewImg.src = asset.objectUrl;
+    if (dom.gallerySinglePreviewName) {
+      dom.gallerySinglePreviewName.textContent = rawFile.name || `image.${asset.ext}`;
+    }
+    if (dom.gallerySinglePreviewMeta) {
+      const dims = asset.width > 0 && asset.height > 0 ? `${asset.width}×${asset.height}px` : '';
+      dom.gallerySinglePreviewMeta.textContent = [
+        asset.format,
+        dims,
+        asset.orientation,
+        formatFileSize(asset.finalSize),
+        asset.statusNote,
+      ]
+        .filter(Boolean)
+        .join(' · ');
+    }
+
+    if (dom.gallerySingleModeSwitcher) dom.gallerySingleModeSwitcher.hidden = false;
+    syncGallerySingleModeButtons({ lockedReason: asset.lockedReason || '', processing: false });
+
+    updateGalleryTargetPathPreview();
+  } catch (err) {
+    syncGallerySingleModeButtons({ lockedReason: state.gallerySingleLockedReason || '', processing: false });
+    showToast('Image processing failed', err.message, 'error');
+  }
+}
+
+async function handleGallerySingleSubmit(event) {
+  event.preventDefault();
+  if (state.isSaving) return;
+  if (!ensureWriteAccessOrPrompt()) return;
+
+  if (gallerySingleTagCombobox) gallerySingleTagCombobox.commitPendingInput();
+
+  const editingId = dom.editingGalleryItemId?.value.trim() || '';
+  const editingItem = editingId ? findLoadedItemById(editingId) : null;
+  const title = dom.galleryTitleInput?.value.trim() || '';
+
+  if (!title) {
+    showToast('Title required', 'Please enter a title for this image.', 'warning');
+    dom.galleryTitleInput?.focus();
+    return;
+  }
+
+  if (!editingItem && !state.gallerySingleAsset) {
+    showToast('Image file required', 'Select, drop, or paste an image before uploading.', 'warning');
+    return;
+  }
+
+  const category = normalizeCategoryName(
+    dom.galleryCategorySelect?.value === ADD_NEW_CATEGORY_VALUE
+      ? state.gallerySingleLastCategory
+      : dom.galleryCategorySelect?.value
+  );
+  const tags = gallerySingleTagCombobox ? gallerySingleTagCombobox.getTags() : [];
+  const altText = dom.galleryAltTextInput?.value.trim() || '';
+  const notes = dom.galleryNotesInput?.value || '';
+
+  const spinner = dom.gallerySubmitSingleBtn?.querySelector('.btn-spinner');
+  state.isSaving = true;
+  if (dom.gallerySubmitSingleBtn) dom.gallerySubmitSingleBtn.disabled = true;
+  if (spinner) spinner.hidden = false;
+  setSyncIndicator(true);
+
+  try {
+    const nowIso = new Date().toISOString();
+    if (dom.gallerySubmitSingleLabel) dom.gallerySubmitSingleLabel.textContent = 'Reading repository...';
+
+    const [latestManifestRes, galleryIndexRes, trashIndexRes] = await Promise.all([
+      fetchManifestFromGitHub(state.config),
+      fetchTypeIndexFromGitHub('gallery', state.config),
+      fetchTrashIndexFromGitHub(state.config),
+    ]);
+
+    const currentItems = galleryIndexRes.items || [];
+    const currentTrash = trashIndexRes.items || [];
+    let finalItem;
+
+    if (!editingItem) {
+      // NEW SINGLE GALLERY IMAGE UPLOAD (3 PUTs: image file + gallery/index.json + data.json)
+      const asset = state.gallerySingleAsset;
+      const { filePath, fileName } = buildUniqueGalleryFilePath(
+        category,
+        title,
+        asset.ext,
+        currentItems,
+        currentTrash,
+        null
+      );
+
+      if (dom.gallerySubmitSingleLabel) dom.gallerySubmitSingleLabel.textContent = `Uploading ${fileName}...`;
+      const base64 = await blobToBase64(asset.blob);
+      await putGitHubBase64File(filePath, base64, `Add gallery image: ${title}`, null, state.config);
+
+      finalItem = normalizeItem({
+        id: generateId(),
+        type: 'gallery',
+        title,
+        category,
+        tags,
+        altText,
+        notes,
+        filePath,
+        fileName,
+        format: asset.format,
+        mimeType: asset.mimeType,
+        width: asset.width,
+        height: asset.height,
+        orientation: asset.orientation,
+        sizeBytes: asset.finalSize,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      });
+
+      await storeImageInCaches(
+        filePath,
+        getItemImageVersionStamp(finalItem),
+        asset.blob,
+        asset.mimeType,
+        state.config
+      );
+    } else {
+      // EDIT EXISTING GALLERY IMAGE
+      const oldItem = currentItems.find((it) => it.id === editingItem.id) || editingItem;
+      const categoryChanged =
+        normalizeCategoryName(category) !== normalizeCategoryName(oldItem.category);
+      const replacingFile = Boolean(state.gallerySingleAsset);
+
+      if (!categoryChanged && !replacingFile) {
+        // FAST METADATA-ONLY EDIT: 2 PUTs ONLY (gallery/index.json + data.json)
+        finalItem = normalizeItem({
+          ...oldItem,
+          title,
+          category,
+          tags,
+          altText,
+          notes,
+          updatedAt: nowIso,
+        });
+      } else {
+        // CATEGORY CHANGE OR FILE REPLACEMENT
+        let uploadBlob;
+        let uploadMime;
+        let uploadExt;
+        let uploadFormat;
+        let uploadWidth;
+        let uploadHeight;
+        let uploadOrient;
+        let uploadSize;
+
+        if (replacingFile) {
+          const asset = state.gallerySingleAsset;
+          uploadBlob = asset.blob;
+          uploadMime = asset.mimeType;
+          uploadExt = asset.ext;
+          uploadFormat = asset.format;
+          uploadWidth = asset.width;
+          uploadHeight = asset.height;
+          uploadOrient = asset.orientation;
+          uploadSize = asset.finalSize;
+        } else {
+          // Moving existing file to new flat category folder
+          if (dom.gallerySubmitSingleLabel) dom.gallerySubmitSingleLabel.textContent = 'Reading current image...';
+          const existingBlob = await resolveGalleryBlob(oldItem);
+          if (!existingBlob) {
+            throw new Error('Could not read the existing image from GitHub to move its category.');
+          }
+          uploadBlob = existingBlob;
+          uploadMime = oldItem.mimeType || getMimeFromPath(oldItem.filePath);
+          uploadExt = getFileExtensionFromPath(oldItem.fileName || oldItem.filePath);
+          uploadFormat = oldItem.format || getGalleryFormatFromExt(uploadExt);
+          uploadWidth = oldItem.width || 0;
+          uploadHeight = oldItem.height || 0;
+          uploadOrient = oldItem.orientation || computeGalleryOrientation(uploadWidth, uploadHeight);
+          uploadSize = oldItem.sizeBytes || existingBlob.size || 0;
+        }
+
+        const { filePath: nextFilePath, fileName: nextFileName } = buildUniqueGalleryFilePath(
+          category,
+          replacingFile ? title : oldItem.fileName || title,
+          uploadExt,
+          currentItems,
+          currentTrash,
+          oldItem.id
+        );
+
+        if (dom.gallerySubmitSingleLabel) dom.gallerySubmitSingleLabel.textContent = `Uploading ${nextFileName}...`;
+        const base64 = await blobToBase64(uploadBlob);
+        const existingDestMeta =
+          nextFilePath.toLowerCase() === String(oldItem.filePath || '').toLowerCase()
+            ? await fetchGitHubFileRaw(nextFilePath, state.config)
+            : null;
+        await putGitHubBase64File(
+          nextFilePath,
+          base64,
+          `Update gallery image: ${title}`,
+          existingDestMeta?.sha || null,
+          state.config
+        );
+
+        // If path changed, delete ONLY oldItem.filePath (NEVER delete folder contents!)
+        if (
+          oldItem.filePath &&
+          oldItem.filePath.toLowerCase() !== nextFilePath.toLowerCase()
+        ) {
+          if (dom.gallerySubmitSingleLabel) dom.gallerySubmitSingleLabel.textContent = 'Cleaning up old file...';
+          await deleteGitHubFile(
+            oldItem.filePath,
+            `Remove replaced gallery file: ${oldItem.fileName || oldItem.filePath}`,
+            null,
+            state.config
+          );
+          invalidateImageCachePath(oldItem.filePath, state.config);
+        }
+
+        finalItem = normalizeItem({
+          ...oldItem,
+          title,
+          category,
+          tags,
+          altText,
+          notes,
+          filePath: nextFilePath,
+          fileName: nextFileName,
+          format: uploadFormat,
+          mimeType: uploadMime,
+          width: uploadWidth,
+          height: uploadHeight,
+          orientation: uploadOrient,
+          sizeBytes: uploadSize,
+          updatedAt: nowIso,
+        });
+
+        await storeImageInCaches(
+          nextFilePath,
+          getItemImageVersionStamp(finalItem),
+          uploadBlob,
+          uploadMime,
+          state.config
+        );
+      }
+    }
+
+    const updatedItems = editingItem
+      ? currentItems.map((it) => (it.id === finalItem.id ? finalItem : it))
+      : [finalItem, ...currentItems];
+
+    if (dom.gallerySubmitSingleLabel) dom.gallerySubmitSingleLabel.textContent = 'Updating gallery/index.json...';
+    const newIndexSha = await commitTypeIndexToGitHub(
+      'gallery',
+      updatedItems,
+      galleryIndexRes.sha,
+      `${editingItem ? 'Update' : 'Add'} gallery image: ${title}`,
+      state.config
+    );
+
+    if (dom.gallerySubmitSingleLabel) dom.gallerySubmitSingleLabel.textContent = 'Updating data.json...';
+    const nextManifest = normalizeManifestObject(latestManifestRes.manifest);
+    nextManifest.updatedAt = nowIso;
+    nextManifest.indexes.gallery = {
+      path: INDEX_TYPES.gallery.indexPath,
+      count: updatedItems.length,
+      updatedAt: nowIso,
+    };
+    const mergedCustom = new Set(nextManifest.customCategories.gallery || []);
+    (state.manifest.customCategories?.gallery || []).forEach((c) => mergedCustom.add(c));
+    if (
+      category !== DEFAULT_CATEGORY &&
+      !INDEX_TYPES.gallery.defaultCategories.some((d) => d.toLowerCase() === category.toLowerCase())
+    ) {
+      mergedCustom.add(category);
+    }
+    nextManifest.customCategories.gallery = Array.from(mergedCustom);
+
+    const freshManifestMeta = await fetchGitHubFileRaw(MANIFEST_FILE_PATH, state.config);
+    const newManifestSha = await commitManifestToGitHub(
+      nextManifest,
+      freshManifestMeta?.sha || latestManifestRes.sha,
+      `${editingItem ? 'Update' : 'Add'} gallery image: ${title}`,
+      state.config
+    );
+
+    state.itemsByType.gallery = updatedItems;
+    state.indexShas.gallery = newIndexSha;
+    state.loadedTypes.add('gallery');
+    state.indexSyncedTimestamps.gallery = nowIso;
+    state.manifest = nextManifest;
+    state.manifestSha = newManifestSha;
+    state.syncStatus = 'synced';
+
+    writeCachedTypeIndex('gallery', updatedItems, nowIso, state.config);
+    writeCachedManifest(nextManifest, false, state.config);
+
+    closeModal(dom.galleryUploadModal);
+    renderAll();
+    refreshRepoSize();
+    showToast(
+      editingItem ? 'Image updated' : 'Image uploaded',
+      `"${finalItem.title}" saved at ${finalItem.filePath}.`,
+      'success'
+    );
+  } catch (err) {
+    showToast('Upload failed', err.message, 'error', 6000);
+  } finally {
+    state.isSaving = false;
+    if (dom.gallerySubmitSingleBtn) dom.gallerySubmitSingleBtn.disabled = false;
+    if (spinner) spinner.hidden = true;
+    if (dom.gallerySubmitSingleLabel) {
+      dom.gallerySubmitSingleLabel.textContent = editingItem
+        ? 'Save Changes to GitHub'
+        : 'Upload & Push to GitHub';
+    }
+    setSyncIndicator(false);
+  }
+}
+
+/* ============================================================================
+   Bulk Multi-File Gallery Upload Queue & Sequential Batch Commit
+   ============================================================================ */
+
+function computeBulkQueueSummaryStats(queue = []) {
+  const count = queue.length;
+  let totalOriginalBytes = 0;
+  let totalFinalBytes = 0;
+
+  queue.forEach((entry) => {
+    const orig = Number(entry.asset?.originalSize || entry.rawFile?.size || 0);
+    const fin = Number(entry.asset?.finalSize || entry.rawFile?.size || 0);
+    totalOriginalBytes += orig;
+    totalFinalBytes += fin;
+  });
+
+  const savedBytes = Math.max(0, totalOriginalBytes - totalFinalBytes);
+  const savedPct =
+    totalOriginalBytes > 0 && savedBytes > 0
+      ? Math.round((savedBytes / totalOriginalBytes) * 100)
+      : 0;
+
+  return { count, totalOriginalBytes, totalFinalBytes, savedBytes, savedPct };
+}
+
+function buildBulkTargetFileNamePreview(entry) {
+  const titleVal = String(entry.title || '').trim() || deriveTitleFromFilename(entry.rawFile?.name || 'image');
+  const ext =
+    entry.asset?.ext ||
+    ImageCompressionEngine.sanitizeImageExtension(entry.rawFile) ||
+    'webp';
+  const cleanSlug = slugify(titleVal) || 'image';
+  return `${cleanSlug}.${ext}`;
+}
+
+function formatBulkEntryOutcomeText(entry) {
+  if (entry.processing && !entry.asset) {
+    return { text: 'Processing...', isSaved: false };
+  }
+  const asset = entry.asset;
+  if (!asset) return { text: 'Pending...', isSaved: false };
+  if (asset.lockedReason) {
+    return { text: asset.lockedReason, isSaved: false };
+  }
+  const orig = Number(asset.originalSize || entry.rawFile?.size || 0);
+  const fin = Number(asset.finalSize || orig);
+  const isSaved = orig > 0 && fin < orig;
+  if (asset.statusNote) {
+    return { text: asset.statusNote, isSaved };
+  }
+  if (isSaved) {
+    const pct = Math.round(((orig - fin) / orig) * 100);
+    return { text: `Saved ${pct}% (was ${formatFileSize(orig)})`, isSaved: true };
+  }
+  return { text: 'Original file preserved', isSaved: false };
+}
+
+function renderGalleryBulkQueue() {
+  const queue = state.galleryBulkQueue || [];
+  const { count, totalFinalBytes, savedPct } = computeBulkQueueSummaryStats(queue);
+
+  if (dom.galleryBulkTabCount) {
+    dom.galleryBulkTabCount.textContent = String(count);
+    dom.galleryBulkTabCount.hidden = count === 0;
+  }
+  if (dom.galleryBulkEmptyState) dom.galleryBulkEmptyState.hidden = count > 0;
+  if (dom.galleryBulkQueueList) dom.galleryBulkQueueList.hidden = count === 0;
+  if (dom.galleryBulkClearQueueBtn) {
+    dom.galleryBulkClearQueueBtn.hidden = count === 0;
+    dom.galleryBulkClearQueueBtn.disabled = state.isSaving;
+  }
+  if (dom.gallerySubmitBulkBtn) {
+    const readyCount = queue.filter((e) => Boolean(e.asset?.blob) && !e.processing).length;
+    dom.gallerySubmitBulkBtn.disabled = readyCount === 0 || state.isSaving;
+  }
+  if (dom.gallerySubmitBulkLabel && !state.isSaving) {
+    dom.gallerySubmitBulkLabel.textContent =
+      count > 0 ? `Upload All to GitHub (${count})` : 'Upload All to GitHub';
+  }
+
+  if (dom.galleryBulkQueueSummary) {
+    dom.galleryBulkQueueSummary.textContent = '';
+    if (count === 0) {
+      dom.galleryBulkQueueSummary.textContent = '0 images queued';
+    } else {
+      const mainText = document.createElement('span');
+      mainText.textContent = `${count} ${
+        count === 1 ? 'image' : 'images'
+      } queued · ${formatFileSize(totalFinalBytes)} total`;
+      dom.galleryBulkQueueSummary.appendChild(mainText);
+
+      if (savedPct > 0) {
+        const savingsPill = document.createElement('span');
+        savingsPill.className = 'bulk-queue-savings-pill';
+        savingsPill.textContent = `Saved ${savedPct}%`;
+        dom.galleryBulkQueueSummary.appendChild(savingsPill);
+      }
+    }
+  }
+
+  if (count === 0) {
+    if (dom.galleryBulkQueueList) dom.galleryBulkQueueList.textContent = '';
+    return;
+  }
+
+  if (!dom.galleryBulkQueueList) return;
+  dom.galleryBulkQueueList.textContent = '';
+
+  const frag = document.createDocumentFragment();
+  queue.forEach((entry) => {
+    const row = document.createElement('div');
+    row.className = 'bulk-queue-item';
+    if (entry.uploaded) row.classList.add('is-uploaded');
+
+    // Left: 64x64 Checkerboard thumbnail preview
+    const thumb = document.createElement('div');
+    thumb.className = 'bulk-queue-thumb bg-checker';
+    if (entry.asset?.objectUrl) {
+      const img = document.createElement('img');
+      img.src = entry.asset.objectUrl;
+      img.alt = entry.title || 'Queued image preview';
+      thumb.appendChild(img);
+    }
+    if (entry.uploaded) {
+      const doneBadge = document.createElement('span');
+      doneBadge.className = 'bulk-queue-done-badge';
+      doneBadge.setAttribute('aria-label', 'Uploaded');
+      doneBadge.textContent = '✓';
+      thumb.appendChild(doneBadge);
+    }
+    row.appendChild(thumb);
+
+    // Center: Title, target filename, full stats & per-item mode switcher
+    const fields = document.createElement('div');
+    fields.className = 'bulk-queue-fields';
+
+    const titleRow = document.createElement('div');
+    titleRow.className = 'bulk-queue-title-row';
+
+    const titleInput = document.createElement('input');
+    titleInput.type = 'text';
+    titleInput.className = 'bulk-queue-title-input';
+    titleInput.value = entry.title;
+    titleInput.placeholder = 'Image title';
+    titleInput.disabled = state.isSaving || Boolean(entry.uploaded);
+    titleInput.setAttribute('aria-label', `Title for ${entry.rawFile?.name || 'image'}`);
+    titleRow.appendChild(titleInput);
+    fields.appendChild(titleRow);
+
+    const fileNameEl = document.createElement('div');
+    fileNameEl.className = 'bulk-queue-filename';
+    fileNameEl.textContent = buildBulkTargetFileNamePreview(entry);
+    fields.appendChild(fileNameEl);
+
+    titleInput.addEventListener('input', () => {
+      entry.title = titleInput.value;
+      fileNameEl.textContent = buildBulkTargetFileNamePreview(entry);
+    });
+
+    // Full stats row: Format pill, resolution, orientation, final size, compression outcome
+    const meta = document.createElement('div');
+    meta.className = 'bulk-queue-meta tabular-nums';
+
+    const fmt = String(entry.asset?.format || '...').toUpperCase();
+    const fmtPill = document.createElement('span');
+    fmtPill.className = `bulk-queue-format-pill fmt-${fmt.toLowerCase().replace(/[^a-z0-9]/g, '')}`;
+    fmtPill.textContent = fmt;
+    meta.appendChild(fmtPill);
+
+    const dims =
+      entry.asset?.width > 0 && entry.asset?.height > 0
+        ? `${entry.asset.width}×${entry.asset.height}px`
+        : '';
+    const orient = entry.asset?.orientation || '';
+    const sizeLabel = entry.asset ? formatFileSize(entry.asset.finalSize) : 'Processing...';
+    const coreStatsText = [dims, orient, sizeLabel].filter(Boolean).join(' · ');
+
+    if (coreStatsText) {
+      const coreSpan = document.createElement('span');
+      coreSpan.textContent = coreStatsText;
+      meta.appendChild(coreSpan);
+    }
+
+    const outcome = formatBulkEntryOutcomeText(entry);
+    if (outcome.text) {
+      const sep = document.createElement('span');
+      sep.textContent = '·';
+      meta.appendChild(sep);
+
+      const outcomeSpan = document.createElement('span');
+      outcomeSpan.className = `bulk-queue-outcome${outcome.isSaved ? ' is-saved' : ''}`;
+      outcomeSpan.textContent = outcome.text;
+      meta.appendChild(outcomeSpan);
+    }
+
+    fields.appendChild(meta);
+
+    // Compact inline Per-Item Mode Switcher (Standard | Smart | Original)
+    const modeRow = document.createElement('div');
+    modeRow.className = 'bulk-queue-mode-row';
+
+    const isLocked = Boolean(entry.asset?.lockedReason);
+    const activeMode = isLocked ? 'original' : entry.mode || state.galleryBulkMode || 'standard';
+
+    const segGroup = document.createElement('div');
+    segGroup.className = 'compression-segmented-control compression-segmented-sm';
+    segGroup.setAttribute('role', 'group');
+    segGroup.setAttribute('aria-label', `Compression mode for ${entry.title || 'image'}`);
+
+    [
+      { key: 'standard', label: 'Standard' },
+      { key: 'smart', label: 'Smart' },
+      { key: 'original', label: 'Original' },
+    ].forEach(({ key, label }) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'compression-segmented-btn';
+      btn.textContent = label;
+      btn.setAttribute('data-bulk-item-mode', key);
+
+      const isActive = key === activeMode;
+      const lockedDisabled = isLocked && key !== 'original';
+      btn.classList.toggle('is-active', isActive);
+      btn.classList.toggle('is-locked-disabled', lockedDisabled);
+      btn.classList.toggle('is-processing', Boolean(entry.processing) && !lockedDisabled);
+      btn.setAttribute('aria-pressed', String(isActive));
+      btn.disabled = state.isSaving || Boolean(entry.uploaded) || Boolean(entry.processing) || lockedDisabled;
+      if (lockedDisabled) {
+        btn.title = `Preserved Original — ${entry.asset.lockedReason}`;
+      }
+      btn.addEventListener('click', () => {
+        if (btn.disabled || isLocked || key === activeMode) return;
+        reprocessSingleBulkQueueEntry(entry.id, key);
+      });
+      segGroup.appendChild(btn);
+    });
+
+    modeRow.appendChild(segGroup);
+
+    if (isLocked) {
+      const lockBadge = document.createElement('span');
+      lockBadge.className = 'image-mode-locked-pill';
+      lockBadge.textContent = 'Preserved Original';
+      lockBadge.title = entry.asset.lockedReason;
+      modeRow.appendChild(lockBadge);
+    } else if (entry.customMode) {
+      const customBadge = document.createElement('span');
+      customBadge.className = 'bulk-queue-override-tag';
+      customBadge.textContent = 'Custom';
+      modeRow.appendChild(customBadge);
+    }
+
+    fields.appendChild(modeRow);
+    row.appendChild(fields);
+
+    // Right: Uploaded checkmark OR Remove button
+    if (entry.uploaded) {
+      const doneIcon = document.createElement('span');
+      doneIcon.className = 'bulk-queue-uploaded-icon';
+      doneIcon.setAttribute('aria-label', 'Uploaded to GitHub');
+      doneIcon.title = 'Uploaded to GitHub';
+      doneIcon.textContent = '✓';
+      row.appendChild(doneIcon);
+    } else {
+      const removeBtn = document.createElement('button');
+      removeBtn.type = 'button';
+      removeBtn.className = 'bulk-queue-remove-btn';
+      removeBtn.setAttribute('aria-label', `Remove ${entry.title} from queue`);
+      removeBtn.title = 'Remove from queue';
+      removeBtn.textContent = '×';
+      removeBtn.disabled = state.isSaving;
+      removeBtn.addEventListener('click', () => {
+        if (entry.asset?.objectUrl) URL.revokeObjectURL(entry.asset.objectUrl);
+        state.galleryBulkQueue = state.galleryBulkQueue.filter((q) => q.id !== entry.id);
+        renderGalleryBulkQueue();
+      });
+      row.appendChild(removeBtn);
+    }
+
+    frag.appendChild(row);
+  });
+
+  dom.galleryBulkQueueList.appendChild(frag);
+}
+
+async function reprocessSingleBulkQueueEntry(entryId, nextMode) {
+  const entry = (state.galleryBulkQueue || []).find((q) => q.id === entryId);
+  if (!entry || entry.asset?.lockedReason || state.isSaving) return;
+
+  entry.mode = nextMode;
+  entry.customMode = nextMode !== state.galleryBulkMode;
+  entry.processing = true;
+  const seq = (entry.seq = (entry.seq || 0) + 1);
+  renderGalleryBulkQueue();
+
+  try {
+    const nextAsset = await processGalleryImageFile(entry.rawFile, nextMode);
+    if (seq !== entry.seq || !state.galleryBulkQueue.some((q) => q.id === entry.id)) {
+      URL.revokeObjectURL(nextAsset.objectUrl);
+      return;
+    }
+    if (entry.asset?.objectUrl) URL.revokeObjectURL(entry.asset.objectUrl);
+    entry.asset = nextAsset;
+    if (nextAsset.lockedReason) {
+      entry.mode = 'original';
+      entry.customMode = false;
+    }
+    entry.processing = false;
+    renderGalleryBulkQueue();
+  } catch {
+    entry.processing = false;
+    renderGalleryBulkQueue();
+  }
+}
+
+async function addFilesToGalleryBulkQueue(fileList, { source = 'picker' } = {}) {
+  const files = Array.from(fileList || []);
+  if (files.length === 0) return;
+
+  let skippedUnsupported = 0;
+  let skippedOversize = 0;
+  const accepted = [];
+
+  files.forEach((file, idx) => {
+    if (!isAcceptedGalleryImageFile(file)) {
+      skippedUnsupported += 1;
+      return;
+    }
+    if (file.size > MAX_GALLERY_IMAGE_BYTES) {
+      skippedOversize += 1;
+      return;
+    }
+    const baseTitle =
+      source === 'paste' && (!file.name || /^image\./i.test(file.name))
+        ? `Pasted Image ${state.galleryBulkQueue.length + idx + 1}`
+        : deriveTitleFromFilename(file.name);
+    accepted.push({
+      id: `q_${generateId()}`,
+      rawFile: file,
+      title: baseTitle,
+      mode: state.galleryBulkMode || 'standard',
+      customMode: false,
+      uploaded: false,
+      processing: true,
+      seq: 0,
+      asset: null,
+    });
+  });
+
+  if (skippedUnsupported > 0 || skippedOversize > 0) {
+    const reasons = [];
+    if (skippedUnsupported > 0) reasons.push(`${skippedUnsupported} unsupported format`);
+    if (skippedOversize > 0) reasons.push(`${skippedOversize} over 25 MB`);
+    showToast('Some files skipped', reasons.join(', '), 'warning', 4000);
+  }
+
+  if (accepted.length === 0) return;
+
+  state.galleryBulkQueue.push(...accepted);
+  renderGalleryBulkQueue();
+
+  for (const entry of accepted) {
+    const seq = (entry.seq = (entry.seq || 0) + 1);
+    try {
+      const asset = await processGalleryImageFile(entry.rawFile, entry.mode);
+      if (seq !== entry.seq || !state.galleryBulkQueue.some((q) => q.id === entry.id)) {
+        URL.revokeObjectURL(asset.objectUrl);
+        continue;
+      }
+      entry.asset = asset;
+      if (asset.lockedReason) {
+        entry.mode = 'original';
+        entry.customMode = false;
+      }
+      entry.processing = false;
+      renderGalleryBulkQueue();
+    } catch {
+      state.galleryBulkQueue = state.galleryBulkQueue.filter((q) => q.id !== entry.id);
+      renderGalleryBulkQueue();
+    }
+  }
+}
+
+async function reprocessGalleryBulkQueueMode(nextMode) {
+  state.galleryBulkMode = nextMode;
+  syncGalleryBulkModeButtons();
+  const batchSeq = ++state.galleryBulkSeq;
+
+  const targets = (state.galleryBulkQueue || []).filter((entry) => !entry.asset?.lockedReason && !entry.uploaded);
+  targets.forEach((entry) => {
+    entry.mode = nextMode;
+    entry.customMode = false;
+    entry.processing = true;
+    entry.seq = (entry.seq || 0) + 1;
+  });
+  if (targets.length > 0) {
+    renderGalleryBulkQueue();
+  }
+
+  for (const entry of targets) {
+    if (batchSeq !== state.galleryBulkSeq) return;
+    const entrySeq = entry.seq;
+    try {
+      const nextAsset = await processGalleryImageFile(entry.rawFile, nextMode);
+      if (
+        batchSeq !== state.galleryBulkSeq ||
+        entrySeq !== entry.seq ||
+        !state.galleryBulkQueue.some((q) => q.id === entry.id)
+      ) {
+        URL.revokeObjectURL(nextAsset.objectUrl);
+        continue;
+      }
+      if (entry.asset?.objectUrl) URL.revokeObjectURL(entry.asset.objectUrl);
+      entry.asset = nextAsset;
+      entry.processing = false;
+      renderGalleryBulkQueue();
+    } catch {
+      entry.processing = false;
+      renderGalleryBulkQueue();
+    }
+  }
+}
+
+async function handleGalleryBulkSubmit(event) {
+  event.preventDefault();
+  if (state.isSaving) return;
+  if (!ensureWriteAccessOrPrompt()) return;
+
+  if (galleryBulkTagCombobox) galleryBulkTagCombobox.commitPendingInput();
+
+  const readyQueue = (state.galleryBulkQueue || []).filter((entry) => Boolean(entry.asset?.blob));
+  if (readyQueue.length === 0) {
+    showToast('Queue is empty', 'Add at least one image before uploading.', 'warning');
+    return;
+  }
+
+  const category = normalizeCategoryName(
+    dom.galleryBulkCategorySelect?.value === ADD_NEW_CATEGORY_VALUE
+      ? state.galleryBulkLastCategory
+      : dom.galleryBulkCategorySelect?.value
+  );
+  const sharedTags = galleryBulkTagCombobox ? galleryBulkTagCombobox.getTags() : [];
+
+  const spinner = dom.gallerySubmitBulkBtn?.querySelector('.btn-spinner');
+  state.isSaving = true;
+  if (dom.gallerySubmitBulkBtn) dom.gallerySubmitBulkBtn.disabled = true;
+  if (spinner) spinner.hidden = false;
+  if (dom.galleryBulkProgressBox) dom.galleryBulkProgressBox.hidden = false;
+  setSyncIndicator(true);
+
+  const setBulkProgress = (text, pct) => {
+    if (dom.galleryBulkProgressText) dom.galleryBulkProgressText.textContent = text;
+    const clamped = Math.max(0, Math.min(100, Math.round(pct)));
+    if (dom.galleryBulkProgressPct) dom.galleryBulkProgressPct.textContent = `${clamped}%`;
+    if (dom.galleryBulkProgressFill) dom.galleryBulkProgressFill.style.width = `${clamped}%`;
+  };
+
+  try {
+    setBulkProgress('Reading repository index...', 5);
+    const [latestManifestRes, galleryIndexRes, trashIndexRes] = await Promise.all([
+      fetchManifestFromGitHub(state.config),
+      fetchTypeIndexFromGitHub('gallery', state.config),
+      fetchTrashIndexFromGitHub(state.config),
+    ]);
+
+    const existingItems = [...(galleryIndexRes.items || [])];
+    const currentTrash = trashIndexRes.items || [];
+    const uploadedNewItems = [];
+    const nowIso = new Date().toISOString();
+    const total = readyQueue.length;
+
+    // Upload files sequentially with collision checks against active + trash + newly added batch items
+    for (let i = 0; i < total; i += 1) {
+      const entry = readyQueue[i];
+      const itemTitle = String(entry.title || '').trim() || deriveTitleFromFilename(entry.rawFile.name);
+      const asset = entry.asset;
+      const pct = 10 + ((i + 1) / (total + 1)) * 80;
+      setBulkProgress(`Uploading ${i + 1} of ${total}: ${itemTitle}...`, pct);
+
+      const { filePath, fileName } = buildUniqueGalleryFilePath(
+        category,
+        itemTitle,
+        asset.ext,
+        [...existingItems, ...uploadedNewItems],
+        currentTrash,
+        null
+      );
+
+      const base64 = await blobToBase64(asset.blob);
+      await putGitHubBase64File(filePath, base64, `Add gallery image: ${itemTitle}`, null, state.config);
+
+      const createdItem = normalizeItem({
+        id: generateId(),
+        type: 'gallery',
+        title: itemTitle,
+        category,
+        tags: [...sharedTags],
+        altText: '',
+        notes: '',
+        filePath,
+        fileName,
+        format: asset.format,
+        mimeType: asset.mimeType,
+        width: asset.width,
+        height: asset.height,
+        orientation: asset.orientation,
+        sizeBytes: asset.finalSize,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      });
+
+      await storeImageInCaches(
+        filePath,
+        getItemImageVersionStamp(createdItem),
+        asset.blob,
+        asset.mimeType,
+        state.config
+      );
+      entry.uploaded = true;
+      uploadedNewItems.push(createdItem);
+      renderGalleryBulkQueue();
+    }
+
+    // 1 single batch update to gallery/index.json + 1 update to data.json
+    const updatedItems = [...uploadedNewItems.reverse(), ...existingItems];
+    setBulkProgress('Committing gallery/index.json...', 93);
+    const newIndexSha = await commitTypeIndexToGitHub(
+      'gallery',
+      updatedItems,
+      galleryIndexRes.sha,
+      `Bulk add ${uploadedNewItems.length} gallery ${uploadedNewItems.length === 1 ? 'image' : 'images'}`,
+      state.config
+    );
+
+    setBulkProgress('Updating data.json manifest...', 97);
+    const nextManifest = normalizeManifestObject(latestManifestRes.manifest);
+    nextManifest.updatedAt = nowIso;
+    nextManifest.indexes.gallery = {
+      path: INDEX_TYPES.gallery.indexPath,
+      count: updatedItems.length,
+      updatedAt: nowIso,
+    };
+    const mergedCustom = new Set(nextManifest.customCategories.gallery || []);
+    (state.manifest.customCategories?.gallery || []).forEach((c) => mergedCustom.add(c));
+    if (
+      category !== DEFAULT_CATEGORY &&
+      !INDEX_TYPES.gallery.defaultCategories.some((d) => d.toLowerCase() === category.toLowerCase())
+    ) {
+      mergedCustom.add(category);
+    }
+    nextManifest.customCategories.gallery = Array.from(mergedCustom);
+
+    const freshManifestMeta = await fetchGitHubFileRaw(MANIFEST_FILE_PATH, state.config);
+    const newManifestSha = await commitManifestToGitHub(
+      nextManifest,
+      freshManifestMeta?.sha || latestManifestRes.sha,
+      `Bulk add ${uploadedNewItems.length} gallery ${uploadedNewItems.length === 1 ? 'image' : 'images'}`,
+      state.config
+    );
+
+    state.itemsByType.gallery = updatedItems;
+    state.indexShas.gallery = newIndexSha;
+    state.loadedTypes.add('gallery');
+    state.indexSyncedTimestamps.gallery = nowIso;
+    state.manifest = nextManifest;
+    state.manifestSha = newManifestSha;
+    state.syncStatus = 'synced';
+
+    writeCachedTypeIndex('gallery', updatedItems, nowIso, state.config);
+    writeCachedManifest(nextManifest, false, state.config);
+
+    setBulkProgress('Complete!', 100);
+    closeModal(dom.galleryUploadModal);
+    renderAll();
+    refreshRepoSize();
+    showToast(
+      'Bulk upload complete',
+      `Uploaded ${uploadedNewItems.length} ${
+        uploadedNewItems.length === 1 ? 'image' : 'images'
+      } into ${category}.`,
+      'success',
+      4500
+    );
+  } catch (err) {
+    showToast('Bulk upload failed', err.message, 'error', 6000);
+  } finally {
+    state.isSaving = false;
+    const remainingCount = (state.galleryBulkQueue || []).length;
+    if (dom.gallerySubmitBulkBtn) {
+      dom.gallerySubmitBulkBtn.disabled = remainingCount === 0;
+    }
+    if (dom.gallerySubmitBulkLabel) {
+      dom.gallerySubmitBulkLabel.textContent =
+        remainingCount > 0 ? `Upload All to GitHub (${remainingCount})` : 'Upload All to GitHub';
+    }
+    if (spinner) spinner.hidden = true;
+    setSyncIndicator(false);
+  }
+}
+
+function handleGalleryUploadModalPaste(event) {
+  if (!dom.galleryUploadModal || dom.galleryUploadModal.hidden || state.isSaving) return;
+  const items = event.clipboardData?.items;
+  if (!items || items.length === 0) return;
+
+  const pastedImages = [];
+  for (let i = 0; i < items.length; i += 1) {
+    const it = items[i];
+    if (it.kind === 'file' && it.type && it.type.startsWith('image/')) {
+      const f = it.getAsFile();
+      if (f) pastedImages.push(f);
+    }
+  }
+  if (pastedImages.length === 0) return;
+
+  event.preventDefault();
+  if (state.galleryUploadTab === 'bulk') {
+    addFilesToGalleryBulkQueue(pastedImages, { source: 'paste' });
+  } else {
+    handleGallerySingleFileSelected(pastedImages[0], { source: 'paste' });
+  }
+}
+
+function handleAddGalleryCustomCategory(scope) {
+  const isBulk = scope === 'bulk';
+  const inputEl = isBulk ? dom.galleryBulkCustomCategoryInput : dom.galleryCustomCategoryInput;
+  const boxEl = isBulk ? dom.galleryBulkCustomCategoryBox : dom.galleryCustomCategoryBox;
+  const selectEl = isBulk ? dom.galleryBulkCategorySelect : dom.galleryCategorySelect;
+  const rawName = inputEl?.value.trim() || '';
+  if (!rawName) return;
+
+  const existing = getCategoriesForType('gallery').find(
+    (c) => c.toLowerCase() === rawName.toLowerCase()
+  );
+  const chosen = existing || rawName;
+  if (!existing) {
+    if (!Array.isArray(state.manifest.customCategories.gallery)) {
+      state.manifest.customCategories.gallery = [];
+    }
+    state.manifest.customCategories.gallery.push(chosen);
+  }
+  if (isBulk) {
+    state.galleryBulkLastCategory = chosen;
+  } else {
+    state.gallerySingleLastCategory = chosen;
+  }
+  populateGalleryCategorySelect(selectEl, chosen);
+  if (inputEl) inputEl.value = '';
+  if (boxEl) boxEl.hidden = true;
+  if (!isBulk) updateGalleryTargetPathPreview();
 }
 
 function bindEvents() {
@@ -11795,6 +14518,7 @@ function bindEvents() {
   if (dom.imagePreviewModeGroup) {
     dom.imagePreviewModeGroup.querySelectorAll('[data-preview-img-mode]').forEach((btn) => {
       btn.addEventListener('click', () => {
+        if (btn.disabled || btn.classList.contains('is-locked-disabled')) return;
         const nextMode = btn.getAttribute('data-preview-img-mode');
         if (!state.rawSelectedImageFile || !nextMode || state.isCompressingImage) return;
         if (nextMode === state.selectedImageMode) return;
@@ -12238,7 +14962,7 @@ function bindEvents() {
       const modalId = btn.getAttribute('data-close-modal');
       const modalEl = modalId ? document.getElementById(modalId) : null;
       if (modalEl) {
-        if (modalEl === dom.viewerModal) {
+        if (modalEl === dom.viewerModal || modalEl === dom.galleryInspectorModal) {
           closeAllViewModals();
         } else if (modalEl === dom.permanentDeleteModal) {
           handleClosePermanentDeleteModal();
@@ -12259,7 +14983,7 @@ function bindEvents() {
           closeEmergencyTrashModal();
           return;
         }
-        if (overlay === dom.viewerModal) {
+        if (overlay === dom.viewerModal || overlay === dom.galleryInspectorModal) {
           closeAllViewModals();
         } else if (overlay === dom.permanentDeleteModal) {
           handleClosePermanentDeleteModal();
@@ -12270,10 +14994,335 @@ function bindEvents() {
     });
   });
 
+  // =========================================================================
+  // Image Gallery Workspace Mode Event Listeners
+  // =========================================================================
+  if (dom.wsMode) {
+    dom.wsMode.addEventListener('change', updateWsPublicCdnVisibility);
+  }
+  if (dom.navGalleryBtn) {
+    dom.navGalleryBtn.addEventListener('click', () => setActiveView('gallery'));
+  }
+  if (dom.galleryFormatSelect) {
+    dom.galleryFormatSelect.addEventListener('change', (e) => {
+      state.galleryFormat = e.target.value || 'all';
+      resetPagination();
+      renderAll();
+    });
+  }
+  if (dom.galleryOrientationSelect) {
+    dom.galleryOrientationSelect.addEventListener('change', (e) => {
+      state.galleryOrientation = e.target.value || 'all';
+      resetPagination();
+      renderAll();
+    });
+  }
+  if (dom.galleryLayoutMasonryBtn) {
+    dom.galleryLayoutMasonryBtn.addEventListener('click', () => {
+      state.galleryLayout = saveGalleryLayout('masonry');
+      renderAll();
+    });
+  }
+  if (dom.galleryLayoutSquareBtn) {
+    dom.galleryLayoutSquareBtn.addEventListener('click', () => {
+      state.galleryLayout = saveGalleryLayout('square');
+      renderAll();
+    });
+  }
+
+  // Gallery Inspector Controls
+  if (dom.galleryInspectorModal) {
+    dom.galleryInspectorModal.querySelectorAll('[data-inspector-bg]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        setInspectorBgMode(btn.getAttribute('data-inspector-bg'));
+      });
+    });
+  }
+  if (dom.inspectorZoomBtn) {
+    dom.inspectorZoomBtn.addEventListener('click', () => setInspectorZoomed(!state.inspectorZoomed));
+  }
+  if (dom.inspectorImage) {
+    dom.inspectorImage.addEventListener('click', () => setInspectorZoomed(!state.inspectorZoomed));
+  }
+  if (dom.inspectorFullscreenBtn) {
+    dom.inspectorFullscreenBtn.addEventListener('click', () =>
+      setInspectorFullscreen(!state.inspectorFullscreen)
+    );
+  }
+  if (dom.inspectorEditBtn) {
+    dom.inspectorEditBtn.addEventListener('click', () => {
+      const id = state.inspectingGalleryItemId;
+      if (id && !state.inspectingGalleryIsTrash) {
+        closeAllViewModals({ preserveScrollLock: true });
+        openGalleryEditModal(id);
+      }
+    });
+  }
+  if (dom.inspectorDeleteBtn) {
+    dom.inspectorDeleteBtn.addEventListener('click', () => {
+      const id = state.inspectingGalleryItemId;
+      if (id && !state.inspectingGalleryIsTrash) {
+        openDeleteModal(id);
+      }
+    });
+  }
+  if (dom.inspectorRestoreBtn) {
+    dom.inspectorRestoreBtn.addEventListener('click', () => {
+      const id = state.inspectingGalleryItemId;
+      if (id && state.inspectingGalleryIsTrash) {
+        handleRestoreTrashItem(id);
+      }
+    });
+  }
+  if (dom.inspectorPermDeleteBtn) {
+    dom.inspectorPermDeleteBtn.addEventListener('click', () => {
+      const id = state.inspectingGalleryItemId;
+      if (id && state.inspectingGalleryIsTrash) {
+        openPermanentDeleteModal({ mode: 'single', itemId: id });
+      }
+    });
+  }
+  if (dom.inspectorDownloadBtn) {
+    dom.inspectorDownloadBtn.addEventListener('click', () => {
+      const item = findItemAnywhereById(state.inspectingGalleryItemId);
+      if (item) downloadGalleryImage(item);
+    });
+  }
+  if (dom.inspectorCopyImageBtn) {
+    dom.inspectorCopyImageBtn.addEventListener('click', () => {
+      const item = findItemAnywhereById(state.inspectingGalleryItemId);
+      if (item) copyGalleryImageToClipboard(item);
+    });
+  }
+  if (dom.inspectorCopySvgBtn) {
+    dom.inspectorCopySvgBtn.addEventListener('click', () => {
+      const item = findItemAnywhereById(state.inspectingGalleryItemId);
+      if (item) copyGallerySvgCode(item);
+    });
+  }
+  if (dom.inspectorCopyPathBtn) {
+    dom.inspectorCopyPathBtn.addEventListener('click', async () => {
+      const item = findItemAnywhereById(state.inspectingGalleryItemId);
+      if (!item?.filePath) return;
+      const ok = await copyTextToClipboard(item.filePath);
+      if (ok) showToast('Path copied', item.filePath, 'success', 2400);
+    });
+  }
+  if (dom.inspectorCopyCdnUrlBtn) {
+    dom.inspectorCopyCdnUrlBtn.addEventListener('click', async () => {
+      const item = findItemAnywhereById(state.inspectingGalleryItemId);
+      const cdnUrl = item ? buildPublicCdnUrlForGalleryItem(item) : '';
+      if (!cdnUrl) return;
+      const ok = await copyTextToClipboard(cdnUrl);
+      if (ok) showToast('CDN URL copied', cdnUrl, 'success', 2600);
+    });
+  }
+  if (dom.inspectorCopyImgTagBtn) {
+    dom.inspectorCopyImgTagBtn.addEventListener('click', async () => {
+      const item = findItemAnywhereById(state.inspectingGalleryItemId);
+      const cdnUrl = item ? buildPublicCdnUrlForGalleryItem(item) : '';
+      if (!cdnUrl || !item) return;
+      const tag = buildEscapedImgTagForGalleryItem(item, cdnUrl);
+      const ok = await copyTextToClipboard(tag);
+      if (ok) showToast('<img> tag copied', 'Ready to paste into HTML.', 'success', 2600);
+    });
+  }
+
+  // Gallery Upload & Edit Modal Controls (Single + Bulk)
+  initGalleryTagComboboxes();
+
+  if (dom.galleryTabSingleBtn) {
+    dom.galleryTabSingleBtn.addEventListener('click', () => switchGalleryUploadTab('single'));
+  }
+  if (dom.galleryTabBulkBtn) {
+    dom.galleryTabBulkBtn.addEventListener('click', () => switchGalleryUploadTab('bulk'));
+  }
+  if (dom.gallerySingleForm) {
+    dom.gallerySingleForm.addEventListener('submit', handleGallerySingleSubmit);
+  }
+  if (dom.galleryBulkForm) {
+    dom.galleryBulkForm.addEventListener('submit', handleGalleryBulkSubmit);
+  }
+  if (dom.galleryTitleInput) {
+    dom.galleryTitleInput.addEventListener('input', updateGalleryTargetPathPreview);
+  }
+  if (dom.galleryCategorySelect) {
+    dom.galleryCategorySelect.addEventListener('change', () => {
+      if (dom.galleryCategorySelect.value === ADD_NEW_CATEGORY_VALUE) {
+        if (dom.galleryCustomCategoryBox) dom.galleryCustomCategoryBox.hidden = false;
+        dom.galleryCustomCategoryInput?.focus();
+      } else {
+        state.gallerySingleLastCategory = normalizeCategoryName(dom.galleryCategorySelect.value);
+        if (dom.galleryCustomCategoryBox) dom.galleryCustomCategoryBox.hidden = true;
+        updateGalleryTargetPathPreview();
+      }
+    });
+  }
+  if (dom.galleryAddCustomCategoryBtn) {
+    dom.galleryAddCustomCategoryBtn.addEventListener('click', () =>
+      handleAddGalleryCustomCategory('single')
+    );
+  }
+  if (dom.galleryCancelCustomCategoryBtn) {
+    dom.galleryCancelCustomCategoryBtn.addEventListener('click', () => {
+      if (dom.galleryCustomCategoryBox) dom.galleryCustomCategoryBox.hidden = true;
+      if (dom.galleryCategorySelect) {
+        dom.galleryCategorySelect.value = state.gallerySingleLastCategory || DEFAULT_CATEGORY;
+      }
+    });
+  }
+  if (dom.galleryCustomCategoryInput) {
+    dom.galleryCustomCategoryInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        handleAddGalleryCustomCategory('single');
+      }
+    });
+  }
+
+  if (dom.galleryBulkCategorySelect) {
+    dom.galleryBulkCategorySelect.addEventListener('change', () => {
+      if (dom.galleryBulkCategorySelect.value === ADD_NEW_CATEGORY_VALUE) {
+        if (dom.galleryBulkCustomCategoryBox) dom.galleryBulkCustomCategoryBox.hidden = false;
+        dom.galleryBulkCustomCategoryInput?.focus();
+      } else {
+        state.galleryBulkLastCategory = normalizeCategoryName(dom.galleryBulkCategorySelect.value);
+        if (dom.galleryBulkCustomCategoryBox) dom.galleryBulkCustomCategoryBox.hidden = true;
+      }
+    });
+  }
+  if (dom.galleryBulkAddCustomCategoryBtn) {
+    dom.galleryBulkAddCustomCategoryBtn.addEventListener('click', () =>
+      handleAddGalleryCustomCategory('bulk')
+    );
+  }
+  if (dom.galleryBulkCancelCustomCategoryBtn) {
+    dom.galleryBulkCancelCustomCategoryBtn.addEventListener('click', () => {
+      if (dom.galleryBulkCustomCategoryBox) dom.galleryBulkCustomCategoryBox.hidden = true;
+      if (dom.galleryBulkCategorySelect) {
+        dom.galleryBulkCategorySelect.value = state.galleryBulkLastCategory || DEFAULT_CATEGORY;
+      }
+    });
+  }
+  if (dom.galleryBulkCustomCategoryInput) {
+    dom.galleryBulkCustomCategoryInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        handleAddGalleryCustomCategory('bulk');
+      }
+    });
+  }
+
+  if (dom.gallerySingleFileInput) {
+    dom.gallerySingleFileInput.addEventListener('change', (e) => {
+      const f = e.target.files?.[0];
+      if (f) handleGallerySingleFileSelected(f, { source: 'picker' });
+    });
+  }
+  if (dom.gallerySingleDropzone) {
+    ['dragenter', 'dragover'].forEach((evt) => {
+      dom.gallerySingleDropzone.addEventListener(evt, (e) => {
+        e.preventDefault();
+        dom.gallerySingleDropzone.classList.add('is-dragover');
+      });
+    });
+    ['dragleave', 'drop'].forEach((evt) => {
+      dom.gallerySingleDropzone.addEventListener(evt, (e) => {
+        e.preventDefault();
+        dom.gallerySingleDropzone.classList.remove('is-dragover');
+      });
+    });
+    dom.gallerySingleDropzone.addEventListener('drop', (e) => {
+      const f = e.dataTransfer?.files?.[0];
+      if (f) handleGallerySingleFileSelected(f, { source: 'drop' });
+    });
+  }
+  if (dom.galleryClearSingleFileBtn) {
+    dom.galleryClearSingleFileBtn.addEventListener('click', () => {
+      revokeGallerySingleAsset();
+      state.gallerySingleRawFile = null;
+      state.gallerySingleLockedReason = '';
+      if (dom.gallerySingleFileInput) dom.gallerySingleFileInput.value = '';
+      const editingId = dom.editingGalleryItemId?.value.trim() || '';
+      if (!editingId) {
+        if (dom.gallerySinglePreviewBox) dom.gallerySinglePreviewBox.hidden = true;
+        if (dom.gallerySinglePreviewImg) dom.gallerySinglePreviewImg.src = '';
+      }
+      if (dom.gallerySingleLockedPill) dom.gallerySingleLockedPill.hidden = true;
+      if (dom.gallerySingleModeSwitcher) dom.gallerySingleModeSwitcher.hidden = true;
+      updateGalleryTargetPathPreview();
+    });
+  }
+  if (dom.gallerySingleModeSwitcher) {
+    dom.gallerySingleModeSwitcher.querySelectorAll('[data-gallery-single-mode]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        if (btn.disabled || btn.classList.contains('is-locked-disabled') || state.gallerySingleLockedReason) {
+          return;
+        }
+        const mode = btn.getAttribute('data-gallery-single-mode');
+        if (!mode || mode === state.gallerySingleMode) return;
+        reprocessGallerySingleFile(mode);
+      });
+    });
+  }
+
+  if (dom.galleryBulkFileInput) {
+    dom.galleryBulkFileInput.addEventListener('change', (e) => {
+      if (e.target.files?.length) {
+        addFilesToGalleryBulkQueue(e.target.files, { source: 'picker' });
+        dom.galleryBulkFileInput.value = '';
+      }
+    });
+  }
+  if (dom.galleryBulkDropzone) {
+    ['dragenter', 'dragover'].forEach((evt) => {
+      dom.galleryBulkDropzone.addEventListener(evt, (e) => {
+        e.preventDefault();
+        dom.galleryBulkDropzone.classList.add('is-dragover');
+      });
+    });
+    ['dragleave', 'drop'].forEach((evt) => {
+      dom.galleryBulkDropzone.addEventListener(evt, (e) => {
+        e.preventDefault();
+        dom.galleryBulkDropzone.classList.remove('is-dragover');
+      });
+    });
+    dom.galleryBulkDropzone.addEventListener('drop', (e) => {
+      if (e.dataTransfer?.files?.length) {
+        addFilesToGalleryBulkQueue(e.dataTransfer.files, { source: 'drop' });
+      }
+    });
+  }
+  if (dom.galleryBulkModeGroup) {
+    dom.galleryBulkModeGroup.querySelectorAll('[data-gallery-bulk-mode]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const mode = btn.getAttribute('data-gallery-bulk-mode');
+        if (mode) reprocessGalleryBulkQueueMode(mode);
+      });
+    });
+  }
+  if (dom.galleryBulkClearQueueBtn) {
+    dom.galleryBulkClearQueueBtn.addEventListener('click', () => {
+      if (state.isSaving) return;
+      revokeGalleryBulkQueueUrls();
+      renderGalleryBulkQueue();
+    });
+  }
+
+  document.addEventListener('paste', handleGalleryUploadModalPaste);
+
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape' && !state.isSaving && !state.isMigrating) {
       if (sectionTagCombobox && sectionTagCombobox.isDropdownOpen()) {
         sectionTagCombobox.close();
+        return;
+      }
+      if (gallerySingleTagCombobox && gallerySingleTagCombobox.isDropdownOpen()) {
+        gallerySingleTagCombobox.close();
+        return;
+      }
+      if (galleryBulkTagCombobox && galleryBulkTagCombobox.isDropdownOpen()) {
+        galleryBulkTagCombobox.close();
         return;
       }
       if (state.workspaceSwitcherOpen) {
@@ -12304,7 +15353,10 @@ function bindEvents() {
         closeModal(dom.deleteModal);
         return;
       }
-      if (dom.viewerModal && !dom.viewerModal.hidden) {
+      if (
+        (dom.viewerModal && !dom.viewerModal.hidden) ||
+        (dom.galleryInspectorModal && !dom.galleryInspectorModal.hidden)
+      ) {
         closeAllViewModals();
         return;
       }
