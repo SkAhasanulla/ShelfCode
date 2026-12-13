@@ -10,6 +10,7 @@ const ACTIVE_WORKSPACE_STORAGE_KEY = 'shelfcode_active_workspace_id';
 const VIEW_STORAGE_KEY = 'shelfcode_active_view';
 const THEME_STORAGE_KEY = 'shelfcode_theme';
 const PAGE_SIZE_STORAGE_KEY = 'shelfcode_page_size';
+const IMAGE_COMPRESSION_PREFS_STORAGE_KEY = 'shelfcode_image_compression_prefs';
 const VALID_PAGE_SIZES = [24, 48, 96];
 const DEFAULT_PAGE_SIZE = 48;
 const CACHE_PREFIX = 'shelfcode_cache::';
@@ -313,9 +314,13 @@ const state = {
   // Add / Edit Form State
   formType: 'section',
   lastValidCategory: DEFAULT_CATEGORY,
+  rawSelectedImageFile: null, // Raw source File/Blob kept in memory ONLY during active modal session for A/B switching
+  selectedImageMode: 'standard', // 'standard' | 'smart' | 'original'
+  imageProcessSeq: 0,
   selectedImageFile: null,
-  selectedImageAsset: null, // { blob, objectUrl, mime, filename, width, height, originalSize, compressedSize, wasCompressed }
+  selectedImageAsset: null, // { blob, objectUrl, mime, mimeType, filename, width, height, originalSize, finalSize, compressedSize, modeUsed, statusNote }
   isCompressingImage: false,
+  imageCompressionPrefs: null, // Hydrated from ImageCompressionEngine.loadPrefs()
   existingImagePath: '',
   existingImageUrl: '',
   existingImageFilename: '',
@@ -479,6 +484,14 @@ const dom = {
   prefPageSizeGroup: document.getElementById('prefPageSizeGroup'),
   prefThemeDarkBtn: document.getElementById('prefThemeDarkBtn'),
   prefThemeLightBtn: document.getElementById('prefThemeLightBtn'),
+  prefImgModeDesc: document.getElementById('prefImgModeDesc'),
+  prefImgModeGroup: document.getElementById('prefImgModeGroup'),
+  prefImgSmartOptions: document.getElementById('prefImgSmartOptions'),
+  prefImgQualityGroup: document.getElementById('prefImgQualityGroup'),
+  prefImgMaxWidthGroup: document.getElementById('prefImgMaxWidthGroup'),
+  prefImgTallGuardToggle: document.getElementById('prefImgTallGuardToggle'),
+  prefImgSmartWebpToggle: document.getElementById('prefImgSmartWebpToggle'),
+  prefImgTargetSizeGroup: document.getElementById('prefImgTargetSizeGroup'),
   prefQuickAddBtn: document.getElementById('prefQuickAddBtn'),
   prefQuickAddLabel: document.getElementById('prefQuickAddLabel'),
   prefQuickSyncBtn: document.getElementById('prefQuickSyncBtn'),
@@ -572,6 +585,9 @@ const dom = {
   imagePreviewImg: document.getElementById('imagePreviewImg'),
   imagePreviewName: document.getElementById('imagePreviewName'),
   imagePreviewSub: document.getElementById('imagePreviewSub'),
+  imagePreviewModeRow: document.getElementById('imagePreviewModeRow'),
+  imagePreviewModeGroup: document.getElementById('imagePreviewModeGroup'),
+  imagePreviewProcessing: document.getElementById('imagePreviewProcessing'),
   removeImageBtn: document.getElementById('removeImageBtn'),
   editCodeLoadingNotice: document.getElementById('editCodeLoadingNotice'),
   editCodeLoadingText: document.getElementById('editCodeLoadingText'),
@@ -1485,6 +1501,533 @@ async function compressImageToWebP(file) {
     };
   }
 }
+
+/* ============================================================================
+   Modular Image Compression Engine (Standard / Smart Custom / Original)
+   - Leaves compressImageToWebP() 100% untouched as the default Standard mode.
+   - Clean, reusable API ready for future workspace modes (e.g., Image Gallery).
+   ============================================================================ */
+
+const ImageCompressionEngine = (() => {
+  const STORAGE_KEY = IMAGE_COMPRESSION_PREFS_STORAGE_KEY;
+  const QUALITY_PRESETS = Object.freeze({
+    high: 0.9,
+    balanced: 0.82,
+    eco: 0.68,
+  });
+  const VALID_MODES = new Set(['standard', 'smart', 'original']);
+  const VALID_MAX_WIDTHS = new Set([1400, 1920, 0]);
+  const VALID_TARGET_SIZES = new Set([0, 300, 500]);
+  const SMART_TALL_MAX_HEIGHT = 6000;
+  const SMART_TALL_MIN_WIDTH = 1000;
+  const SMART_CANVAS_HARD_MAX_HEIGHT = 12000;
+  const SMART_WEBP_SKIP_MAX_BYTES = 250 * 1024;
+  const TARGET_QUALITY_STEP = 0.06;
+  const TARGET_QUALITY_FLOOR = 0.5;
+
+  const DEFAULTS = Object.freeze({
+    mode: 'standard',
+    qualityPreset: 'balanced',
+    maxWidth: 1400,
+    tallScreenshotGuard: true,
+    smartWebpRecompress: true,
+    targetSizeKB: 0,
+  });
+
+  function normalizePrefs(raw) {
+    const src = raw && typeof raw === 'object' ? raw : {};
+    const mode = VALID_MODES.has(src.mode) ? src.mode : DEFAULTS.mode;
+    const qualityPreset = Object.prototype.hasOwnProperty.call(QUALITY_PRESETS, src.qualityPreset)
+      ? src.qualityPreset
+      : DEFAULTS.qualityPreset;
+    const parsedMaxWidth = Number(src.maxWidth);
+    const maxWidth = VALID_MAX_WIDTHS.has(parsedMaxWidth) ? parsedMaxWidth : DEFAULTS.maxWidth;
+    const tallScreenshotGuard =
+      typeof src.tallScreenshotGuard === 'boolean'
+        ? src.tallScreenshotGuard
+        : DEFAULTS.tallScreenshotGuard;
+    const smartWebpRecompress =
+      typeof src.smartWebpRecompress === 'boolean'
+        ? src.smartWebpRecompress
+        : DEFAULTS.smartWebpRecompress;
+    const parsedTarget = Number(src.targetSizeKB);
+    const targetSizeKB = VALID_TARGET_SIZES.has(parsedTarget)
+      ? parsedTarget
+      : DEFAULTS.targetSizeKB;
+
+    return {
+      mode,
+      qualityPreset,
+      maxWidth,
+      tallScreenshotGuard,
+      smartWebpRecompress,
+      targetSizeKB,
+    };
+  }
+
+  function loadPrefs() {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY);
+      if (!raw) return { ...DEFAULTS };
+      return normalizePrefs(JSON.parse(raw));
+    } catch {
+      return { ...DEFAULTS };
+    }
+  }
+
+  function savePrefs(nextPrefs) {
+    const normalized = normalizePrefs(nextPrefs);
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(normalized));
+    } catch {
+      // Ignore storage quota errors gracefully
+    }
+    return normalized;
+  }
+
+  function sanitizeImageExtension(file) {
+    const allowed = new Set(['png', 'jpg', 'jpeg', 'webp', 'gif', 'svg']);
+    const nameMatch = String(file?.name || '').match(/\.([a-zA-Z0-9]+)$/);
+    if (nameMatch) {
+      const candidate = nameMatch[1].toLowerCase();
+      if (allowed.has(candidate)) {
+        return candidate === 'jpeg' ? 'jpg' : candidate;
+      }
+    }
+    const mimeMap = {
+      'image/png': 'png',
+      'image/jpeg': 'jpg',
+      'image/jpg': 'jpg',
+      'image/webp': 'webp',
+      'image/gif': 'gif',
+      'image/svg+xml': 'svg',
+    };
+    const mime = String(file?.type || '').toLowerCase();
+    return mimeMap[mime] || 'png';
+  }
+
+  function getMimeForExt(ext, fallbackMime = 'image/png') {
+    const map = {
+      png: 'image/png',
+      jpg: 'image/jpeg',
+      webp: 'image/webp',
+      gif: 'image/gif',
+      svg: 'image/svg+xml',
+    };
+    return map[ext] || fallbackMime || 'image/png';
+  }
+
+  /**
+   * Pure JS animated WebP detector: inspects RIFF/WEBP binary header for
+   * VP8X animation bit (0x02) or ANIM / ANMF chunks within the first 4 KB.
+   */
+  async function isAnimatedWebP(blob) {
+    try {
+      if (!blob || typeof blob.slice !== 'function') return false;
+      const buf = await blob.slice(0, 4096).arrayBuffer();
+      const bytes = new Uint8Array(buf);
+      if (bytes.length < 16) return false;
+
+      const fourCC = (off) =>
+        String.fromCharCode(bytes[off], bytes[off + 1], bytes[off + 2], bytes[off + 3]);
+
+      if (fourCC(0) !== 'RIFF' || fourCC(8) !== 'WEBP') return false;
+
+      let offset = 12;
+      while (offset + 8 <= bytes.length) {
+        const chunkType = fourCC(offset);
+        const chunkSize =
+          bytes[offset + 4] |
+          (bytes[offset + 5] << 8) |
+          (bytes[offset + 6] << 16) |
+          ((bytes[offset + 7] << 24) >>> 0);
+
+        if (chunkType === 'ANIM' || chunkType === 'ANMF') {
+          return true;
+        }
+
+        if (chunkType === 'VP8X' && offset + 9 <= bytes.length) {
+          const flags = bytes[offset + 8];
+          if ((flags & 0x02) !== 0) {
+            return true;
+          }
+        }
+
+        const paddedSize = chunkSize + (chunkSize & 1);
+        const nextOffset = offset + 8 + paddedSize;
+        if (nextOffset <= offset || nextOffset > bytes.length) break;
+        offset = nextOffset;
+      }
+
+      // Secondary safety scan for ANIM FourCC in header buffer
+      for (let i = 12; i + 4 <= bytes.length; i += 1) {
+        if (
+          bytes[i] === 0x41 &&
+          bytes[i + 1] === 0x4e &&
+          bytes[i + 2] === 0x49 &&
+          bytes[i + 3] === 0x4d
+        ) {
+          return true;
+        }
+      }
+      return false;
+    } catch {
+      return false;
+    }
+  }
+
+  function computeSmartTargetDimensions(naturalWidth, naturalHeight, prefs) {
+    let targetWidth = naturalWidth;
+    let targetHeight = naturalHeight;
+
+    if (prefs.maxWidth > 0 && targetWidth > prefs.maxWidth) {
+      const scale = prefs.maxWidth / targetWidth;
+      targetWidth *= scale;
+      targetHeight *= scale;
+    }
+
+    const heightCap = prefs.tallScreenshotGuard ? SMART_TALL_MAX_HEIGHT : WEBP_MAX_HEIGHT;
+
+    if (targetHeight > heightCap) {
+      const scaledWidth = targetWidth * (heightCap / targetHeight);
+
+      if (
+        prefs.tallScreenshotGuard &&
+        naturalWidth >= SMART_TALL_MIN_WIDTH &&
+        scaledWidth < SMART_TALL_MIN_WIDTH
+      ) {
+        // Preserve readable width (>= 1000px) for tall full-page screenshots unless exceeding canvas hard limit
+        const preservedWidth = Math.min(targetWidth, Math.max(SMART_TALL_MIN_WIDTH, scaledWidth));
+        const widthScale = preservedWidth / targetWidth;
+        targetWidth = preservedWidth;
+        targetHeight *= widthScale;
+
+        if (targetHeight > SMART_CANVAS_HARD_MAX_HEIGHT) {
+          const hardScale = SMART_CANVAS_HARD_MAX_HEIGHT / targetHeight;
+          targetWidth *= hardScale;
+          targetHeight *= hardScale;
+        }
+      } else {
+        const scale = heightCap / targetHeight;
+        targetWidth *= scale;
+        targetHeight *= scale;
+      }
+    }
+
+    targetWidth = Math.max(1, Math.round(targetWidth));
+    targetHeight = Math.max(1, Math.round(targetHeight));
+
+    return {
+      width: targetWidth,
+      height: targetHeight,
+      needsDownscale: targetWidth < naturalWidth || targetHeight < naturalHeight,
+    };
+  }
+
+  async function readDimensionsSafely(blob) {
+    try {
+      const img = await loadImageElementFromBlob(blob);
+      return {
+        img,
+        width: img.naturalWidth || img.width || 0,
+        height: img.naturalHeight || img.height || 0,
+      };
+    } catch {
+      return { img: null, width: 0, height: 0 };
+    }
+  }
+
+  function formatPercentSaved(originalSize, finalSize) {
+    if (!originalSize || originalSize <= 0 || finalSize >= originalSize) return 0;
+    return Math.round(((originalSize - finalSize) / originalSize) * 100);
+  }
+
+  /**
+   * Unified entry point for Standard, Smart Custom, and Original image processing.
+   * @returns {Promise<{ blob, filename, mimeType, width, height, originalSize, finalSize, modeUsed, statusNote }>}
+   */
+  async function processImage(rawFile, overrideMode = null, savedPrefs = null) {
+    const prefs = normalizePrefs(savedPrefs || loadPrefs());
+    const modeUsed = VALID_MODES.has(overrideMode) ? overrideMode : prefs.mode;
+    const safeExt = sanitizeImageExtension(rawFile);
+    const originalFilename = `preview.${safeExt}`;
+    const originalMime = getMimeForExt(safeExt, rawFile?.type);
+    const originalSize = Number(rawFile?.size || 0);
+
+    // -------------------------------------------------------------------------
+    // MODE 1: STANDARD (Calls existing untouched compressImageToWebP directly)
+    // -------------------------------------------------------------------------
+    if (modeUsed === 'standard') {
+      const std = await compressImageToWebP(rawFile);
+      const pct = formatPercentSaved(std.originalSize, std.compressedSize);
+      let statusNote = 'Kept original format';
+      if (std.mime === 'image/svg+xml' || std.filename === 'preview.svg') {
+        statusNote = 'SVG preserved';
+      } else if (std.wasCompressed) {
+        statusNote =
+          pct > 0
+            ? `Saved ${pct}% (was ${formatFileSize(std.originalSize)})`
+            : 'Standard WebP';
+      }
+
+      return {
+        blob: std.blob,
+        filename: std.filename,
+        mimeType: std.mime || originalMime,
+        width: std.width || 0,
+        height: std.height || 0,
+        originalSize: std.originalSize,
+        finalSize: std.compressedSize,
+        modeUsed: 'standard',
+        statusNote,
+      };
+    }
+
+    // -------------------------------------------------------------------------
+    // MODE 2: ORIGINAL (No canvas re-encoding; keeps exact untouched source file)
+    // -------------------------------------------------------------------------
+    if (modeUsed === 'original') {
+      const dims = await readDimensionsSafely(rawFile);
+      return {
+        blob: rawFile,
+        filename: originalFilename,
+        mimeType: originalMime,
+        width: dims.width,
+        height: dims.height,
+        originalSize,
+        finalSize: originalSize,
+        modeUsed: 'original',
+        statusNote: 'Original untouched',
+      };
+    }
+
+    // -------------------------------------------------------------------------
+    // MODE 3: SMART CUSTOM (Non-destructive smart WebP optimization pipeline)
+    // -------------------------------------------------------------------------
+    if (safeExt === 'svg' || originalMime === 'image/svg+xml') {
+      return {
+        blob: rawFile,
+        filename: 'preview.svg',
+        mimeType: 'image/svg+xml',
+        width: 0,
+        height: 0,
+        originalSize,
+        finalSize: originalSize,
+        modeUsed: 'smart',
+        statusNote: 'SVG preserved',
+      };
+    }
+
+    if (safeExt === 'gif' || originalMime === 'image/gif') {
+      const dims = await readDimensionsSafely(rawFile);
+      return {
+        blob: rawFile,
+        filename: 'preview.gif',
+        mimeType: 'image/gif',
+        width: dims.width,
+        height: dims.height,
+        originalSize,
+        finalSize: originalSize,
+        modeUsed: 'smart',
+        statusNote: 'GIF preserved',
+      };
+    }
+
+    const isWebpSource = safeExt === 'webp' || originalMime === 'image/webp';
+    if (isWebpSource) {
+      const animated = await isAnimatedWebP(rawFile);
+      if (animated) {
+        const dims = await readDimensionsSafely(rawFile);
+        return {
+          blob: rawFile,
+          filename: 'preview.webp',
+          mimeType: 'image/webp',
+          width: dims.width,
+          height: dims.height,
+          originalSize,
+          finalSize: originalSize,
+          modeUsed: 'smart',
+          statusNote: 'Animated WebP preserved',
+        };
+      }
+    }
+
+    const { img, width: naturalWidth, height: naturalHeight } = await readDimensionsSafely(rawFile);
+    if (!img || !naturalWidth || !naturalHeight) {
+      return {
+        blob: rawFile,
+        filename: originalFilename,
+        mimeType: originalMime,
+        width: 0,
+        height: 0,
+        originalSize,
+        finalSize: originalSize,
+        modeUsed: 'smart',
+        statusNote: 'Original preserved',
+      };
+    }
+
+    // Static WebP handling
+    const maxWidthLimit = prefs.maxWidth > 0 ? prefs.maxWidth : Infinity;
+    const heightCap = prefs.tallScreenshotGuard ? SMART_TALL_MAX_HEIGHT : WEBP_MAX_HEIGHT;
+    if (isWebpSource) {
+      if (!prefs.smartWebpRecompress) {
+        return {
+          blob: rawFile,
+          filename: 'preview.webp',
+          mimeType: 'image/webp',
+          width: naturalWidth,
+          height: naturalHeight,
+          originalSize,
+          finalSize: originalSize,
+          modeUsed: 'smart',
+          statusNote: 'Kept original WebP (re-compress off)',
+        };
+      }
+      if (
+        originalSize <= SMART_WEBP_SKIP_MAX_BYTES &&
+        naturalWidth <= maxWidthLimit &&
+        naturalHeight <= heightCap
+      ) {
+        return {
+          blob: rawFile,
+          filename: 'preview.webp',
+          mimeType: 'image/webp',
+          width: naturalWidth,
+          height: naturalHeight,
+          originalSize,
+          finalSize: originalSize,
+          modeUsed: 'smart',
+          statusNote: 'Kept original WebP (already optimal)',
+        };
+      }
+    }
+
+    const target = computeSmartTargetDimensions(naturalWidth, naturalHeight, prefs);
+    const canvas = document.createElement('canvas');
+    canvas.width = target.width;
+    canvas.height = target.height;
+
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      return {
+        blob: rawFile,
+        filename: originalFilename,
+        mimeType: originalMime,
+        width: naturalWidth,
+        height: naturalHeight,
+        originalSize,
+        finalSize: originalSize,
+        modeUsed: 'smart',
+        statusNote: 'Original preserved',
+      };
+    }
+
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(img, 0, 0, target.width, target.height);
+
+    const startQuality = QUALITY_PRESETS[prefs.qualityPreset] || QUALITY_PRESETS.balanced;
+    let bestBlob = await canvasToBlob(canvas, 'image/webp', startQuality);
+
+    // Optional Target Size Guard: gently step quality down to floor 0.50 if exceeding target
+    const targetBytes = prefs.targetSizeKB > 0 ? prefs.targetSizeKB * 1024 : 0;
+    let steppedForTarget = false;
+    if (
+      targetBytes > 0 &&
+      bestBlob &&
+      bestBlob.type === 'image/webp' &&
+      bestBlob.size > targetBytes
+    ) {
+      let currentQ = startQuality;
+      while (currentQ > TARGET_QUALITY_FLOOR + 0.001 && bestBlob.size > targetBytes) {
+        currentQ = Math.max(
+          TARGET_QUALITY_FLOOR,
+          Math.round((currentQ - TARGET_QUALITY_STEP) * 100) / 100
+        );
+        const candidateBlob = await canvasToBlob(canvas, 'image/webp', currentQ);
+        if (candidateBlob && candidateBlob.type === 'image/webp' && candidateBlob.size > 0) {
+          if (candidateBlob.size < bestBlob.size) {
+            bestBlob = candidateBlob;
+            steppedForTarget = true;
+          }
+        }
+        if (currentQ <= TARGET_QUALITY_FLOOR) break;
+      }
+    }
+
+    // Fallback if browser could not encode WebP
+    if (!bestBlob || bestBlob.type !== 'image/webp' || bestBlob.size === 0) {
+      return {
+        blob: rawFile,
+        filename: originalFilename,
+        mimeType: originalMime,
+        width: naturalWidth,
+        height: naturalHeight,
+        originalSize,
+        finalSize: originalSize,
+        modeUsed: 'smart',
+        statusNote: 'Kept original format',
+      };
+    }
+
+    // "Smaller Wins" Safety Rule (ALWAYS active in Smart mode):
+    // If output isn't smaller than original AND dimensions didn't need downscaling, keep original untouched.
+    if (bestBlob.size >= originalSize && !target.needsDownscale) {
+      return {
+        blob: rawFile,
+        filename: originalFilename,
+        mimeType: originalMime,
+        width: naturalWidth,
+        height: naturalHeight,
+        originalSize,
+        finalSize: originalSize,
+        modeUsed: 'smart',
+        statusNote: isWebpSource
+          ? 'Kept original WebP (already optimal)'
+          : 'Kept original (already smaller)',
+      };
+    }
+
+    const pct = formatPercentSaved(originalSize, bestBlob.size);
+    let statusNote;
+    if (pct > 0) {
+      statusNote = `Smart WebP · Saved ${pct}% (was ${formatFileSize(originalSize)})`;
+      if (steppedForTarget && targetBytes > 0 && bestBlob.size <= targetBytes) {
+        statusNote += ` · ≤${prefs.targetSizeKB} KB`;
+      }
+    } else {
+      statusNote = `Smart WebP · Resized to ${target.width}×${target.height}px`;
+    }
+
+    return {
+      blob: bestBlob,
+      filename: 'preview.webp',
+      mimeType: 'image/webp',
+      width: target.width,
+      height: target.height,
+      originalSize,
+      finalSize: bestBlob.size,
+      modeUsed: 'smart',
+      statusNote,
+    };
+  }
+
+  return {
+    STORAGE_KEY,
+    DEFAULTS,
+    QUALITY_PRESETS,
+    loadPrefs,
+    savePrefs,
+    normalizePrefs,
+    sanitizeImageExtension,
+    isAnimatedWebP,
+    computeSmartTargetDimensions,
+    processImage,
+  };
+})();
+
+state.imageCompressionPrefs = ImageCompressionEngine.loadPrefs();
 
 function generateId() {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -4403,7 +4946,31 @@ const cardImageObserver =
       )
     : null;
 
-function createCardMediaBadges(item) {
+function createSvgIcon(paths, { size = 14, viewBox = '0 0 24 24', fill = 'none', strokeWidth = 2 } = {}) {
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  svg.setAttribute('width', String(size));
+  svg.setAttribute('height', String(size));
+  svg.setAttribute('viewBox', viewBox);
+  svg.setAttribute('fill', fill);
+  svg.setAttribute('stroke', fill === 'none' ? 'currentColor' : 'none');
+  if (fill === 'none') {
+    svg.setAttribute('stroke-width', String(strokeWidth));
+    svg.setAttribute('stroke-linecap', 'round');
+    svg.setAttribute('stroke-linejoin', 'round');
+  }
+  svg.setAttribute('aria-hidden', 'true');
+
+  paths.forEach(([tag, attrs]) => {
+    const el = document.createElementNS(ns, tag);
+    Object.entries(attrs).forEach(([k, v]) => el.setAttribute(k, String(v)));
+    svg.appendChild(el);
+  });
+
+  return svg;
+}
+
+function createCardMediaBadges(item, { includeVersion = true } = {}) {
   if (item.type === 'archive') {
     const wrap = document.createElement('div');
     wrap.className = 'card-media-badges';
@@ -4417,7 +4984,7 @@ function createCardMediaBadges(item) {
     zipPill.textContent = sizeLabel;
     wrap.appendChild(zipPill);
 
-    if (item.version) {
+    if (includeVersion && item.version) {
       const verPill = document.createElement('span');
       verPill.className = 'card-media-badge card-media-badge-version';
       verPill.textContent = item.version;
@@ -4650,7 +5217,7 @@ function buildItemCard(item, { forceBinned = false } = {}) {
   } else {
     previewBtn.appendChild(createCardFallbackPreview(item));
     if (isArchive) {
-      const mediaBadges = createCardMediaBadges(item);
+      const mediaBadges = createCardMediaBadges(item, { includeVersion: false });
       if (mediaBadges) previewBtn.appendChild(mediaBadges);
     }
   }
@@ -4673,11 +5240,41 @@ function buildItemCard(item, { forceBinned = false } = {}) {
   catBadge.textContent = normalizeCategoryName(item.category);
   badgesRow.appendChild(catBadge);
 
-  if (isArchive && item.version) {
+  // Show version pill in ONE spot only: thumbnail overlay when image exists, or badge row when no image exists
+  if (isArchive && item.version && !hasImage) {
     const verBadge = document.createElement('span');
     verBadge.className = 'item-badge item-badge-version';
     verBadge.textContent = item.version;
     badgesRow.appendChild(verBadge);
+  }
+
+  // Conditional safe Demo link pill aligned to the far right on ZIP Archive dashboard cards
+  if (isArchive && !isBinned) {
+    const safeDemoHref = sanitizeExternalUrl(item.demoUrl);
+    if (safeDemoHref) {
+      const demoLink = document.createElement('a');
+      demoLink.className = 'card-demo-link';
+      demoLink.href = safeDemoHref;
+      demoLink.target = '_blank';
+      demoLink.rel = 'noopener noreferrer';
+      demoLink.title = safeDemoHref;
+      demoLink.setAttribute('aria-label', `Open demo link for ${item.title} in a new tab`);
+      demoLink.addEventListener('click', (e) => e.stopPropagation());
+
+      const extIcon = createSvgIcon(
+        [
+          ['path', { d: 'M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6' }],
+          ['polyline', { points: '15 3 21 3 21 9' }],
+          ['line', { x1: '10', y1: '14', x2: '21', y2: '3' }],
+        ],
+        { size: 11, strokeWidth: 2.2 }
+      );
+      const demoLabel = document.createElement('span');
+      demoLabel.textContent = 'Demo';
+      demoLink.appendChild(extIcon);
+      demoLink.appendChild(demoLabel);
+      badgesRow.appendChild(demoLink);
+    }
   }
 
   body.appendChild(badgesRow);
@@ -4846,18 +5443,59 @@ function buildItemCard(item, { forceBinned = false } = {}) {
       dlBtn.appendChild(dlLabel);
       dlBtn.addEventListener('click', () => triggerArchiveDownload(item, dlBtn));
       leftActions.appendChild(dlBtn);
+    } else {
+      const liveBtn = document.createElement('button');
+      liveBtn.type = 'button';
+      liveBtn.className = 'card-action-live';
+      liveBtn.title = 'Open Live Preview';
+      liveBtn.setAttribute('aria-label', `Open Live Preview for ${item.title}`);
+
+      const playIcon = createSvgIcon(
+        [['polygon', { points: '6 4 20 12 6 20 6 4' }]],
+        { size: 11, fill: 'currentColor' }
+      );
+      const liveLabel = document.createElement('span');
+      liveLabel.textContent = 'Live';
+      liveBtn.appendChild(playIcon);
+      liveBtn.appendChild(liveLabel);
+      liveBtn.addEventListener('click', () =>
+        openViewerModal(item.id, { initialTab: 'preview' })
+      );
+      leftActions.appendChild(liveBtn);
     }
+
+    rightActions.classList.add('card-footer-icon-actions');
 
     const editBtn = document.createElement('button');
     editBtn.type = 'button';
-    editBtn.className = 'card-action-link';
-    editBtn.textContent = 'Edit';
+    editBtn.className = 'card-icon-btn card-icon-btn--edit';
+    editBtn.title = 'Edit';
+    editBtn.setAttribute('aria-label', 'Edit');
+    editBtn.appendChild(
+      createSvgIcon(
+        [
+          ['path', { d: 'M12 20h9' }],
+          ['path', { d: 'M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4 12.5-12.5z' }],
+        ],
+        { size: 14, strokeWidth: 1.9 }
+      )
+    );
     editBtn.addEventListener('click', () => openEditItemModal(item.id));
 
     const deleteBtn = document.createElement('button');
     deleteBtn.type = 'button';
-    deleteBtn.className = 'card-action-link card-action-danger';
-    deleteBtn.textContent = 'Delete';
+    deleteBtn.className = 'card-icon-btn card-icon-btn--danger';
+    deleteBtn.title = 'Move to Recycle Bin';
+    deleteBtn.setAttribute('aria-label', 'Move to Recycle Bin');
+    deleteBtn.appendChild(
+      createSvgIcon(
+        [
+          ['polyline', { points: '3 6 5 6 21 6' }],
+          ['path', { d: 'M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2' }],
+        ],
+        { size: 14, strokeWidth: 1.9 }
+      )
+    );
     deleteBtn.addEventListener('click', () => openDeleteModal(item.id));
 
     rightActions.appendChild(editBtn);
@@ -4952,6 +5590,71 @@ function syncPreferencesUI() {
     dom.prefThemeLightBtn.classList.toggle('is-active', isLight);
     dom.prefThemeLightBtn.setAttribute('aria-pressed', String(isLight));
   }
+
+  // Image Compression Preferences
+  const imgPrefs = ImageCompressionEngine.normalizePrefs(
+    state.imageCompressionPrefs || ImageCompressionEngine.loadPrefs()
+  );
+  state.imageCompressionPrefs = imgPrefs;
+
+  if (dom.prefImgModeGroup) {
+    dom.prefImgModeGroup.querySelectorAll('[data-img-mode]').forEach((btn) => {
+      const active = btn.getAttribute('data-img-mode') === imgPrefs.mode;
+      btn.classList.toggle('is-active', active);
+      btn.setAttribute('aria-pressed', String(active));
+    });
+  }
+  if (dom.prefImgModeDesc) {
+    if (imgPrefs.mode === 'smart') {
+      dom.prefImgModeDesc.textContent =
+        'Smart Custom optimizes screenshots with tall-page protection, animated WebP/GIF/SVG preservation, and a Smaller Wins guard.';
+    } else if (imgPrefs.mode === 'original') {
+      dom.prefImgModeDesc.textContent =
+        'Original mode uploads your exact source image file untouched without canvas re-encoding.';
+    } else {
+      dom.prefImgModeDesc.textContent =
+        'Standard mode uses the classic ShelfCode WebP compressor (1280px max width, 0.82 quality).';
+    }
+  }
+  if (dom.prefImgSmartOptions) {
+    dom.prefImgSmartOptions.hidden = imgPrefs.mode !== 'smart';
+  }
+  if (dom.prefImgQualityGroup) {
+    dom.prefImgQualityGroup.querySelectorAll('[data-img-quality]').forEach((btn) => {
+      const active = btn.getAttribute('data-img-quality') === imgPrefs.qualityPreset;
+      btn.classList.toggle('is-active', active);
+      btn.setAttribute('aria-pressed', String(active));
+    });
+  }
+  if (dom.prefImgMaxWidthGroup) {
+    dom.prefImgMaxWidthGroup.querySelectorAll('[data-img-max-width]').forEach((btn) => {
+      const active = Number(btn.getAttribute('data-img-max-width')) === imgPrefs.maxWidth;
+      btn.classList.toggle('is-active', active);
+      btn.setAttribute('aria-pressed', String(active));
+    });
+  }
+  if (dom.prefImgTallGuardToggle) {
+    dom.prefImgTallGuardToggle.checked = Boolean(imgPrefs.tallScreenshotGuard);
+  }
+  if (dom.prefImgSmartWebpToggle) {
+    dom.prefImgSmartWebpToggle.checked = Boolean(imgPrefs.smartWebpRecompress);
+  }
+  if (dom.prefImgTargetSizeGroup) {
+    dom.prefImgTargetSizeGroup.querySelectorAll('[data-img-target-size]').forEach((btn) => {
+      const active = Number(btn.getAttribute('data-img-target-size')) === imgPrefs.targetSizeKB;
+      btn.classList.toggle('is-active', active);
+      btn.setAttribute('aria-pressed', String(active));
+    });
+  }
+}
+
+function updateImageCompressionPrefs(patch) {
+  const current = state.imageCompressionPrefs || ImageCompressionEngine.loadPrefs();
+  state.imageCompressionPrefs = ImageCompressionEngine.savePrefs({
+    ...current,
+    ...patch,
+  });
+  syncPreferencesUI();
 }
 
 function setPageSize(nextSize) {
@@ -5193,8 +5896,11 @@ function openModal(modalEl) {
 
 function closeModal(modalEl, { deferScrollUnlock = false } = {}) {
   if (!modalEl) return;
-  if (modalEl === dom.sectionFormModal && sectionTagCombobox) {
-    sectionTagCombobox.close();
+  if (modalEl === dom.sectionFormModal) {
+    if (sectionTagCombobox) {
+      sectionTagCombobox.close();
+    }
+    clearSelectedImageAsset();
   }
   modalEl.hidden = true;
   modalEl.classList.remove('is-open');
@@ -6931,17 +7637,41 @@ function handleCancelCustomCategory() {
   updateTargetFolderPreview();
 }
 
-function clearSelectedImageAsset() {
+function clearSelectedImageAsset({ preserveRawSource = false } = {}) {
   if (state.selectedImageAsset?.objectUrl) {
     URL.revokeObjectURL(state.selectedImageAsset.objectUrl);
   }
   state.selectedImageAsset = null;
   state.selectedImageFile = null;
+  if (!preserveRawSource) {
+    state.rawSelectedImageFile = null;
+    state.imageProcessSeq += 1;
+    if (dom.imagePreviewModeRow) {
+      dom.imagePreviewModeRow.hidden = true;
+    }
+    if (dom.imagePreviewProcessing) {
+      dom.imagePreviewProcessing.hidden = true;
+    }
+  }
+}
+
+function syncImagePreviewModePills(activeMode, { processing = false } = {}) {
+  if (!dom.imagePreviewModeGroup) return;
+  dom.imagePreviewModeGroup.querySelectorAll('[data-preview-img-mode]').forEach((btn) => {
+    const active = btn.getAttribute('data-preview-img-mode') === activeMode;
+    btn.classList.toggle('is-active', active);
+    btn.setAttribute('aria-pressed', String(active));
+    btn.disabled = Boolean(processing);
+  });
+  if (dom.imagePreviewProcessing) {
+    dom.imagePreviewProcessing.hidden = !processing;
+  }
 }
 
 function resetImagePickerState() {
   clearSelectedImageAsset();
   state.isCompressingImage = false;
+  state.selectedImageMode = (state.imageCompressionPrefs || ImageCompressionEngine.loadPrefs()).mode;
   state.existingImagePath = '';
   state.existingImageUrl = '';
   state.existingImageFilename = '';
@@ -6954,11 +7684,17 @@ function resetImagePickerState() {
     dom.imagePreviewSub.textContent = '';
     dom.imagePreviewSub.hidden = true;
   }
+  if (dom.imagePreviewModeRow) {
+    dom.imagePreviewModeRow.hidden = true;
+  }
+  if (dom.imagePreviewProcessing) {
+    dom.imagePreviewProcessing.hidden = true;
+  }
   dom.imageDropzone.classList.remove('is-pasted');
   dom.uploadDropzoneLabel.textContent = DEFAULT_UPLOAD_DROPZONE_TEXT;
 }
 
-function showImagePreview(src, label, subtitle = '') {
+function showImagePreview(src, label, subtitle = '', { showModeSwitcher = false, mode = null } = {}) {
   dom.imagePreviewImg.src = src;
   dom.imagePreviewName.textContent = label;
   if (dom.imagePreviewSub) {
@@ -6970,7 +7706,92 @@ function showImagePreview(src, label, subtitle = '') {
       dom.imagePreviewSub.hidden = true;
     }
   }
+  if (dom.imagePreviewModeRow) {
+    dom.imagePreviewModeRow.hidden = !showModeSwitcher;
+  }
+  if (showModeSwitcher && mode) {
+    syncImagePreviewModePills(mode, { processing: false });
+  }
   dom.imagePreviewBox.hidden = false;
+}
+
+async function processRawSelectedImage(
+  rawFile,
+  { overrideMode = null, source = 'picker', isModeSwitch = false } = {}
+) {
+  if (!rawFile) return;
+  const prefs = state.imageCompressionPrefs || ImageCompressionEngine.loadPrefs();
+  const targetMode = overrideMode || prefs.mode;
+  const seq = ++state.imageProcessSeq;
+
+  state.isCompressingImage = true;
+  state.selectedImageMode = targetMode;
+
+  if (isModeSwitch && dom.imagePreviewModeRow && !dom.imagePreviewModeRow.hidden) {
+    syncImagePreviewModePills(targetMode, { processing: true });
+  } else {
+    dom.uploadDropzoneLabel.textContent =
+      targetMode === 'original'
+        ? 'Preparing original preview image...'
+        : targetMode === 'smart'
+          ? 'Optimizing preview image (Smart Custom)...'
+          : 'Compressing preview image to WebP...';
+  }
+
+  try {
+    const result = await ImageCompressionEngine.processImage(rawFile, targetMode, prefs);
+    if (seq !== state.imageProcessSeq || !state.rawSelectedImageFile) return;
+
+    clearSelectedImageAsset({ preserveRawSource: true });
+
+    const objectUrl = URL.createObjectURL(result.blob);
+    state.selectedImageAsset = {
+      ...result,
+      mime: result.mimeType,
+      compressedSize: result.finalSize,
+      objectUrl,
+    };
+    state.selectedImageFile = result.blob;
+    state.removeExistingImage = false;
+
+    const primaryLabel = `${result.filename} · ${formatFileSize(result.finalSize)}`;
+    const dimPart =
+      result.width && result.height ? `${result.width}×${result.height} px` : '';
+    const subtitle = [dimPart, result.statusNote].filter(Boolean).join(' · ');
+
+    showImagePreview(objectUrl, primaryLabel, subtitle, {
+      showModeSwitcher: true,
+      mode: result.modeUsed,
+    });
+
+    dom.uploadDropzoneLabel.textContent =
+      source === 'paste' && !isModeSwitch
+        ? `Pasted image ready: ${primaryLabel}`
+        : `Ready to upload: ${primaryLabel}`;
+
+    if (source === 'paste' && !isModeSwitch) {
+      dom.imageDropzone.classList.add('is-pasted');
+      window.setTimeout(() => {
+        dom.imageDropzone.classList.remove('is-pasted');
+      }, 1200);
+      showToast('Screenshot pasted', `Attached as ${primaryLabel}.`, 'success', 2600);
+    }
+  } catch (err) {
+    if (seq !== state.imageProcessSeq) return;
+    showToast('Image processing failed', err.message || 'Could not process image.', 'error');
+    if (!isModeSwitch) {
+      dom.uploadDropzoneLabel.textContent = DEFAULT_UPLOAD_DROPZONE_TEXT;
+    } else {
+      syncImagePreviewModePills(state.selectedImageMode, { processing: false });
+    }
+  } finally {
+    if (seq === state.imageProcessSeq) {
+      state.isCompressingImage = false;
+      if (dom.imagePreviewModeRow && !dom.imagePreviewModeRow.hidden) {
+        syncImagePreviewModePills(state.selectedImageMode, { processing: false });
+      }
+    }
+  }
 }
 
 async function handleSelectedImageFile(file, { source = 'picker' } = {}) {
@@ -6984,64 +7805,13 @@ async function handleSelectedImageFile(file, { source = 'picker' } = {}) {
     return;
   }
 
-  state.isCompressingImage = true;
-  dom.uploadDropzoneLabel.textContent = 'Compressing preview image to WebP...';
-
-  try {
-    const compressed = await compressImageToWebP(file);
-    clearSelectedImageAsset();
-
-    const objectUrl = URL.createObjectURL(compressed.blob);
-    state.selectedImageAsset = {
-      ...compressed,
-      objectUrl,
-    };
-    state.selectedImageFile = compressed.blob;
-    state.removeExistingImage = false;
-
-    const primaryLabel = `${compressed.filename} • ${formatFileSize(compressed.compressedSize)}`;
-    const dimPart =
-      compressed.width && compressed.height
-        ? `${compressed.width}×${compressed.height} px`
-        : '';
-
-    let savingsPart = '';
-    if (compressed.wasCompressed && compressed.originalSize > 0) {
-      const pct = Math.round(
-        ((compressed.originalSize - compressed.compressedSize) / compressed.originalSize) * 100
-      );
-      if (pct > 0) {
-        savingsPart = `Saved ${pct}% (was ${formatFileSize(compressed.originalSize)})`;
-      } else {
-        savingsPart = 'Converted to WebP';
-      }
-    }
-
-    const subtitle = [dimPart, savingsPart].filter(Boolean).join(' · ');
-    showImagePreview(objectUrl, primaryLabel, subtitle);
-    dom.uploadDropzoneLabel.textContent =
-      source === 'paste'
-        ? `Pasted & compressed: ${primaryLabel}`
-        : `Ready to upload: ${primaryLabel}`;
-
-    if (source === 'paste') {
-      dom.imageDropzone.classList.add('is-pasted');
-      window.setTimeout(() => {
-        dom.imageDropzone.classList.remove('is-pasted');
-      }, 1200);
-      showToast(
-        'Screenshot pasted',
-        `Attached as ${primaryLabel}.`,
-        'success',
-        2600
-      );
-    }
-  } catch (err) {
-    showToast('Image processing failed', err.message || 'Could not process image.', 'error');
-    dom.uploadDropzoneLabel.textContent = DEFAULT_UPLOAD_DROPZONE_TEXT;
-  } finally {
-    state.isCompressingImage = false;
-  }
+  state.rawSelectedImageFile = file;
+  const prefs = state.imageCompressionPrefs || ImageCompressionEngine.loadPrefs();
+  await processRawSelectedImage(file, {
+    overrideMode: prefs.mode,
+    source,
+    isModeSwitch: false,
+  });
 }
 
 function handleFormModalPaste(event) {
@@ -7977,7 +8747,8 @@ async function handleSectionFormSubmit(event) {
       }
       uploadedNewImageBlob = state.selectedImageAsset.blob;
       uploadedNewImageBase64 = await blobToBase64(state.selectedImageAsset.blob);
-      uploadedNewImageMime = state.selectedImageAsset.mime || 'image/webp';
+      uploadedNewImageMime =
+        state.selectedImageAsset.mimeType || state.selectedImageAsset.mime || 'image/webp';
       newImageFilename = state.selectedImageAsset.filename || 'preview.webp';
     } else if (state.selectedImageFile) {
       if (state.selectedImageFile.size > MAX_IMAGE_BYTES) {
@@ -8989,7 +9760,7 @@ async function copyArchiveNotes() {
   }
 }
 
-async function openViewerModal(itemId, { fromTrash = false } = {}) {
+async function openViewerModal(itemId, { fromTrash = false, initialTab = null } = {}) {
   const item = fromTrash
     ? findTrashItemById(itemId) || findLoadedItemById(itemId)
     : findItemAnywhereById(itemId);
@@ -9058,7 +9829,11 @@ async function openViewerModal(itemId, { fromTrash = false } = {}) {
     return;
   }
 
-  state.activeViewerTab = getPreferredInitialTab(item);
+  const openDirectlyToPreview = initialTab === 'preview';
+  state.activeViewerTab = openDirectlyToPreview ? 'preview' : getPreferredInitialTab(item);
+  if (openDirectlyToPreview) {
+    state.viewerTabLockedByUser = true;
+  }
   state.isLoadingViewerCode = !item.isLegacy && !state.codeCache.has(getItemCacheKey(item));
 
   syncViewerLayoutMode();
@@ -9066,15 +9841,30 @@ async function openViewerModal(itemId, { fromTrash = false } = {}) {
   updateViewerTabsVisual(item, null);
 
   if (state.isLoadingViewerCode) {
-    const slotInfo = CODE_FILE_SLOTS.find((s) => s.key === state.activeViewerTab);
-    if (dom.viewerFileName) {
-      dom.viewerFileName.textContent = slotInfo ? slotInfo.filename : 'index.html';
+    if (openDirectlyToPreview) {
+      dom.viewerLoadingState.hidden = true;
+      dom.viewerCodeSurface.hidden = true;
+      dom.viewerPreviewSurface.hidden = false;
+      dom.viewerPreviewLoading.hidden = false;
+      dom.viewerPreviewEmpty.hidden = true;
+      dom.previewStage.hidden = true;
+      dom.previewReloadBtn.disabled = true;
+      dom.previewOpenTabBtn.href = '#';
+      dom.previewOpenTabBtn.setAttribute('aria-disabled', 'true');
+      if (dom.viewerTabsPreviewInfo) {
+        dom.viewerTabsPreviewInfo.textContent = 'Loading files for preview...';
+      }
+    } else {
+      const slotInfo = CODE_FILE_SLOTS.find((s) => s.key === state.activeViewerTab);
+      if (dom.viewerFileName) {
+        dom.viewerFileName.textContent = slotInfo ? slotInfo.filename : 'index.html';
+      }
+      dom.viewerLoadingState.hidden = false;
+      dom.viewerCodeSurface.hidden = true;
+      dom.viewerPreviewSurface.hidden = true;
+      dom.copyCodeBtn.disabled = true;
+      dom.viewerCodeInfo.textContent = 'Loading...';
     }
-    dom.viewerLoadingState.hidden = false;
-    dom.viewerCodeSurface.hidden = true;
-    dom.viewerPreviewSurface.hidden = true;
-    dom.copyCodeBtn.disabled = true;
-    dom.viewerCodeInfo.textContent = 'Loading...';
   }
 
   openModal(dom.viewerModal);
@@ -10958,6 +11748,65 @@ function bindEvents() {
   if (dom.prefThemeLightBtn) {
     dom.prefThemeLightBtn.addEventListener('click', () => applyTheme('light'));
   }
+
+  // Image Compression Preferences Controls
+  if (dom.prefImgModeGroup) {
+    dom.prefImgModeGroup.querySelectorAll('[data-img-mode]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        updateImageCompressionPrefs({ mode: btn.getAttribute('data-img-mode') });
+      });
+    });
+  }
+  if (dom.prefImgQualityGroup) {
+    dom.prefImgQualityGroup.querySelectorAll('[data-img-quality]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        updateImageCompressionPrefs({ qualityPreset: btn.getAttribute('data-img-quality') });
+      });
+    });
+  }
+  if (dom.prefImgMaxWidthGroup) {
+    dom.prefImgMaxWidthGroup.querySelectorAll('[data-img-max-width]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        updateImageCompressionPrefs({ maxWidth: Number(btn.getAttribute('data-img-max-width')) });
+      });
+    });
+  }
+  if (dom.prefImgTallGuardToggle) {
+    dom.prefImgTallGuardToggle.addEventListener('change', (e) => {
+      updateImageCompressionPrefs({ tallScreenshotGuard: Boolean(e.target.checked) });
+    });
+  }
+  if (dom.prefImgSmartWebpToggle) {
+    dom.prefImgSmartWebpToggle.addEventListener('change', (e) => {
+      updateImageCompressionPrefs({ smartWebpRecompress: Boolean(e.target.checked) });
+    });
+  }
+  if (dom.prefImgTargetSizeGroup) {
+    dom.prefImgTargetSizeGroup.querySelectorAll('[data-img-target-size]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        updateImageCompressionPrefs({
+          targetSizeKB: Number(btn.getAttribute('data-img-target-size')),
+        });
+      });
+    });
+  }
+
+  // Live A/B Mode Switcher inside Add/Edit Upload Preview Card
+  if (dom.imagePreviewModeGroup) {
+    dom.imagePreviewModeGroup.querySelectorAll('[data-preview-img-mode]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const nextMode = btn.getAttribute('data-preview-img-mode');
+        if (!state.rawSelectedImageFile || !nextMode || state.isCompressingImage) return;
+        if (nextMode === state.selectedImageMode) return;
+        processRawSelectedImage(state.rawSelectedImageFile, {
+          overrideMode: nextMode,
+          source: 'switch',
+          isModeSwitch: true,
+        });
+      });
+    });
+  }
+
   if (dom.prefQuickAddBtn) {
     dom.prefQuickAddBtn.addEventListener('click', () => {
       closeModal(dom.settingsModal);

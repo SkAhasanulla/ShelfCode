@@ -1076,6 +1076,114 @@
                 </div>
               </section>
 
+              <!-- Image Compression Engine -->
+              <section class="settings-card" id="prefImageCompressionCard" aria-label="Image Compression Preferences">
+                <div class="settings-pref-row">
+                  <div class="settings-pref-copy">
+                    <h4 class="settings-card-title">Image Compression</h4>
+                    <p class="settings-card-subtitle" id="prefImgModeDesc">
+                      Standard mode uses the classic ShelfCode WebP compressor (1280px max width, 0.82 quality).
+                    </p>
+                  </div>
+                  <div class="segmented-control" id="prefImgModeGroup" role="group" aria-label="Default image compression mode">
+                    <button type="button" class="segmented-btn is-active" data-img-mode="standard" aria-pressed="true">
+                      Standard (Current)
+                    </button>
+                    <button type="button" class="segmented-btn" data-img-mode="smart" aria-pressed="false">
+                      Smart Custom
+                    </button>
+                    <button type="button" class="segmented-btn" data-img-mode="original" aria-pressed="false">
+                      Original (No Compress)
+                    </button>
+                  </div>
+                </div>
+
+                <!-- Smart Custom Sub-Settings (revealed ONLY when Smart Custom is active) -->
+                <div class="img-smart-options" id="prefImgSmartOptions" hidden>
+                  <div class="img-smart-row">
+                    <div class="img-smart-copy">
+                      <span class="img-smart-label">Quality Preset</span>
+                      <span class="img-smart-help">Controls WebP visual sharpness vs. file size reduction.</span>
+                    </div>
+                    <div class="segmented-control segmented-control-sm" id="prefImgQualityGroup" role="group" aria-label="Smart WebP quality preset">
+                      <button type="button" class="segmented-btn" data-img-quality="high" aria-pressed="false">
+                        High / Sharp (0.90)
+                      </button>
+                      <button type="button" class="segmented-btn is-active" data-img-quality="balanced" aria-pressed="true">
+                        Balanced (0.82)
+                      </button>
+                      <button type="button" class="segmented-btn" data-img-quality="eco" aria-pressed="false">
+                        Eco / Max Save (0.68)
+                      </button>
+                    </div>
+                  </div>
+
+                  <div class="img-smart-row">
+                    <div class="img-smart-copy">
+                      <span class="img-smart-label">Max Width</span>
+                      <span class="img-smart-help">Downscales wider images proportionally while keeping aspect ratio.</span>
+                    </div>
+                    <div class="segmented-control segmented-control-sm" id="prefImgMaxWidthGroup" role="group" aria-label="Maximum image width">
+                      <button type="button" class="segmented-btn tabular-nums is-active" data-img-max-width="1400" aria-pressed="true">
+                        1400px
+                      </button>
+                      <button type="button" class="segmented-btn tabular-nums" data-img-max-width="1920" aria-pressed="false">
+                        1920px
+                      </button>
+                      <button type="button" class="segmented-btn" data-img-max-width="0" aria-pressed="false">
+                        Original
+                      </button>
+                    </div>
+                  </div>
+
+                  <div class="img-smart-row">
+                    <div class="img-smart-copy">
+                      <label for="prefImgTallGuardToggle" class="img-smart-label">Tall Screenshot Guard</label>
+                      <span class="img-smart-help">
+                        Raises tall full-page screenshot height cap to 6000px and avoids shrinking width below 1000px.
+                      </span>
+                    </div>
+                    <label class="toggle-switch">
+                      <input type="checkbox" id="prefImgTallGuardToggle" checked />
+                      <span class="toggle-switch-track" aria-hidden="true"></span>
+                    </label>
+                  </div>
+
+                  <div class="img-smart-row">
+                    <div class="img-smart-copy">
+                      <label for="prefImgSmartWebpToggle" class="img-smart-label">Smart .webp Re-Compression</label>
+                      <span class="img-smart-help">
+                        Preserves animated WebP, GIF, and SVG; skips static WebP &le; 250 KB within Max Width and always keeps whichever file is smaller.
+                      </span>
+                    </div>
+                    <label class="toggle-switch">
+                      <input type="checkbox" id="prefImgSmartWebpToggle" checked />
+                      <span class="toggle-switch-track" aria-hidden="true"></span>
+                    </label>
+                  </div>
+
+                  <div class="img-smart-row">
+                    <div class="img-smart-copy">
+                      <span class="img-smart-label">Target Size Guard (Optional)</span>
+                      <span class="img-smart-help">
+                        Gently steps quality down (floor 0.50) if the first Smart WebP pass exceeds your target size.
+                      </span>
+                    </div>
+                    <div class="segmented-control segmented-control-sm" id="prefImgTargetSizeGroup" role="group" aria-label="Target file size guard">
+                      <button type="button" class="segmented-btn is-active" data-img-target-size="0" aria-pressed="true">
+                        Off
+                      </button>
+                      <button type="button" class="segmented-btn tabular-nums" data-img-target-size="300" aria-pressed="false">
+                        300 KB
+                      </button>
+                      <button type="button" class="segmented-btn tabular-nums" data-img-target-size="500" aria-pressed="false">
+                        500 KB
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </section>
+
               <!-- Quick Actions -->
               <section class="settings-card" aria-label="Workspace Quick Actions">
                 <div class="settings-card-header">
@@ -1329,9 +1437,20 @@
               <div id="imagePreviewBox" class="image-preview-box" hidden>
                 <img id="imagePreviewImg" src="" alt="Selected preview" referrerpolicy="no-referrer" />
                 <div class="image-preview-meta">
-                  <span id="imagePreviewName" class="image-preview-name"></span>
-                  <span id="imagePreviewSub" class="image-preview-sub" hidden></span>
-                  <button type="button" class="text-btn text-danger" id="removeImageBtn">Remove</button>
+                  <div class="image-preview-top-row">
+                    <span id="imagePreviewName" class="image-preview-name tabular-nums"></span>
+                    <button type="button" class="text-btn text-danger" id="removeImageBtn">Remove</button>
+                  </div>
+                  <span id="imagePreviewSub" class="image-preview-sub tabular-nums" hidden></span>
+                  <div id="imagePreviewModeRow" class="image-preview-mode-row" hidden>
+                    <span class="image-preview-mode-label">Mode:</span>
+                    <div class="image-mode-pills" id="imagePreviewModeGroup" role="group" aria-label="Image compression mode">
+                      <button type="button" class="image-mode-pill" data-preview-img-mode="standard" aria-pressed="false">Standard</button>
+                      <button type="button" class="image-mode-pill" data-preview-img-mode="smart" aria-pressed="false">Smart</button>
+                      <button type="button" class="image-mode-pill" data-preview-img-mode="original" aria-pressed="false">Original</button>
+                    </div>
+                    <span id="imagePreviewProcessing" class="image-preview-processing" hidden>Processing...</span>
+                  </div>
                 </div>
               </div>
             </div>
