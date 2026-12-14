@@ -633,6 +633,7 @@ const dom = {
   gallerySingleDropzone: document.getElementById('gallerySingleDropzone'),
   gallerySingleFileInput: document.getElementById('gallerySingleFileInput'),
   gallerySingleDropzoneLabel: document.getElementById('gallerySingleDropzoneLabel'),
+  gallerySingleEmptyState: document.getElementById('gallerySingleEmptyState'),
   gallerySinglePreviewBox: document.getElementById('gallerySinglePreviewBox'),
   gallerySinglePreviewImg: document.getElementById('gallerySinglePreviewImg'),
   gallerySinglePreviewName: document.getElementById('gallerySinglePreviewName'),
@@ -5643,7 +5644,7 @@ function buildItemCard(item, { forceBinned = false } = {}) {
   const card = document.createElement('article');
   card.className = `section-card${isPage ? ' section-card--page' : ''}${
     isArchive ? ' section-card--archive' : ''
-  }${isBinned ? ' section-card--binned' : ''}${
+  }${isBinned ? ' section-card--binned' : ' section-card--clickable'}${
     expiryStatus?.tier === 'grace' ? ' is-grace-urgent' : ''
   }`;
 
@@ -5658,7 +5659,10 @@ function buildItemCard(item, { forceBinned = false } = {}) {
         ? `View details for ${item.title}`
         : `View code for ${item.title}`
   );
-  previewBtn.addEventListener('click', () => openViewerModal(item.id, { fromTrash: isBinned }));
+  previewBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    openViewerModal(item.id, { fromTrash: isBinned });
+  });
 
   const hasImage = Boolean(getItemImageRepoPath(item) || item.legacyImageUrl);
   if (hasImage) {
@@ -5712,6 +5716,14 @@ function buildItemCard(item, { forceBinned = false } = {}) {
 
   const body = document.createElement('div');
   body.className = 'card-body';
+  if (!isBinned) {
+    body.addEventListener('click', (e) => {
+      if (e.target && e.target.closest && e.target.closest('button, a, input, select, textarea')) {
+        return;
+      }
+      openViewerModal(item.id);
+    });
+  }
 
   const badgesRow = document.createElement('div');
   badgesRow.className = 'card-badges-row';
@@ -5791,7 +5803,10 @@ function buildItemCard(item, { forceBinned = false } = {}) {
   titleBtn.type = 'button';
   titleBtn.className = 'card-title-btn';
   titleBtn.textContent = item.title;
-  titleBtn.addEventListener('click', () => openViewerModal(item.id, { fromTrash: isBinned }));
+  titleBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    openViewerModal(item.id, { fromTrash: isBinned });
+  });
   body.appendChild(titleBtn);
 
   if (isBinned) {
@@ -5867,7 +5882,10 @@ function buildItemCard(item, { forceBinned = false } = {}) {
       tagLink.type = 'button';
       tagLink.className = 'card-tag-link';
       tagLink.textContent = tag;
-      tagLink.addEventListener('click', () => toggleTagFilter(tag));
+      tagLink.addEventListener('click', (e) => {
+        e.stopPropagation();
+        toggleTagFilter(tag);
+      });
       tagsLine.appendChild(tagLink);
     });
 
@@ -5913,19 +5931,35 @@ function buildItemCard(item, { forceBinned = false } = {}) {
     viewBtn.type = 'button';
     viewBtn.className = 'card-action-link card-action-primary';
     viewBtn.textContent = isArchive ? 'View Details' : 'View Code';
-    viewBtn.addEventListener('click', () => openViewerModal(item.id));
+    viewBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      openViewerModal(item.id);
+    });
     leftActions.appendChild(viewBtn);
 
     if (isArchive) {
       const dlBtn = document.createElement('button');
       dlBtn.type = 'button';
-      dlBtn.className = 'card-action-link card-action-download';
+      dlBtn.className = 'card-action-download';
       dlBtn.disabled = !item.files?.zip || state.downloadingItemIds.has(item.id);
 
       const spinner = document.createElement('span');
       spinner.className = 'btn-spinner';
       spinner.setAttribute('aria-hidden', 'true');
       spinner.hidden = !state.downloadingItemIds.has(item.id);
+
+      const dlIcon = createSvgIcon(
+        [
+          ['path', { d: 'M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4' }],
+          ['polyline', { points: '7 10 12 15 17 10' }],
+          ['line', { x1: '12', y1: '15', x2: '12', y2: '3' }],
+        ],
+        { size: 12, strokeWidth: 2.1 }
+      );
+      dlIcon.setAttribute('class', 'download-icon');
+      if (state.downloadingItemIds.has(item.id)) {
+        dlIcon.setAttribute('hidden', '');
+      }
 
       const dlLabel = document.createElement('span');
       dlLabel.className = 'btn-label';
@@ -5934,9 +5968,13 @@ function buildItemCard(item, { forceBinned = false } = {}) {
         : 'Download ZIP';
 
       dlBtn.appendChild(spinner);
+      dlBtn.appendChild(dlIcon);
       dlBtn.appendChild(dlLabel);
-      dlBtn.addEventListener('click', () => triggerArchiveDownload(item, dlBtn));
-      leftActions.appendChild(dlBtn);
+      dlBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        triggerArchiveDownload(item, dlBtn);
+      });
+      rightActions.appendChild(dlBtn);
     } else {
       const liveBtn = document.createElement('button');
       liveBtn.type = 'button';
@@ -5952,48 +5990,12 @@ function buildItemCard(item, { forceBinned = false } = {}) {
       liveLabel.textContent = 'Live';
       liveBtn.appendChild(playIcon);
       liveBtn.appendChild(liveLabel);
-      liveBtn.addEventListener('click', () =>
-        openViewerModal(item.id, { initialTab: 'preview' })
-      );
-      leftActions.appendChild(liveBtn);
+      liveBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        openViewerModal(item.id, { initialTab: 'preview' });
+      });
+      rightActions.appendChild(liveBtn);
     }
-
-    rightActions.classList.add('card-footer-icon-actions');
-
-    const editBtn = document.createElement('button');
-    editBtn.type = 'button';
-    editBtn.className = 'card-icon-btn card-icon-btn--edit';
-    editBtn.title = 'Edit';
-    editBtn.setAttribute('aria-label', 'Edit');
-    editBtn.appendChild(
-      createSvgIcon(
-        [
-          ['path', { d: 'M12 20h9' }],
-          ['path', { d: 'M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4 12.5-12.5z' }],
-        ],
-        { size: 14, strokeWidth: 1.9 }
-      )
-    );
-    editBtn.addEventListener('click', () => openEditItemModal(item.id));
-
-    const deleteBtn = document.createElement('button');
-    deleteBtn.type = 'button';
-    deleteBtn.className = 'card-icon-btn card-icon-btn--danger';
-    deleteBtn.title = 'Move to Recycle Bin';
-    deleteBtn.setAttribute('aria-label', 'Move to Recycle Bin');
-    deleteBtn.appendChild(
-      createSvgIcon(
-        [
-          ['polyline', { points: '3 6 5 6 21 6' }],
-          ['path', { d: 'M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2' }],
-        ],
-        { size: 14, strokeWidth: 1.9 }
-      )
-    );
-    deleteBtn.addEventListener('click', () => openDeleteModal(item.id));
-
-    rightActions.appendChild(editBtn);
-    rightActions.appendChild(deleteBtn);
   }
 
   footer.appendChild(leftActions);
@@ -12773,61 +12775,17 @@ function buildGalleryCard(item) {
   media.appendChild(overlay);
   card.appendChild(media);
 
-  // Ultra-Clean 1-Line Card Footer: Title + icon-only Edit & Delete
+  // Full-Width Clean Title Footer (Edit & Delete live inside Image Inspector modal header)
   const footer = document.createElement('div');
   footer.className = 'gallery-card-footer';
+  footer.addEventListener('click', () => openGalleryInspectorModal(item.id));
 
   const titleEl = document.createElement('h3');
   titleEl.className = 'gallery-card-title';
   titleEl.textContent = item.title;
   titleEl.title = item.title;
-  titleEl.addEventListener('click', () => openGalleryInspectorModal(item.id));
   footer.appendChild(titleEl);
 
-  const actions = document.createElement('div');
-  actions.className = 'gallery-card-footer-actions';
-
-  const editBtn = document.createElement('button');
-  editBtn.type = 'button';
-  editBtn.className = 'card-icon-action';
-  editBtn.setAttribute('aria-label', `Edit ${item.title}`);
-  editBtn.title = 'Edit image';
-  editBtn.appendChild(
-    createSvgIcon(
-      [
-        ['path', { d: 'M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7' }],
-        ['path', { d: 'M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z' }],
-      ],
-      { size: 14 }
-    )
-  );
-  editBtn.addEventListener('click', (e) => {
-    e.stopPropagation();
-    openGalleryEditModal(item.id);
-  });
-
-  const delBtn = document.createElement('button');
-  delBtn.type = 'button';
-  delBtn.className = 'card-icon-action is-danger';
-  delBtn.setAttribute('aria-label', `Move ${item.title} to Recycle Bin`);
-  delBtn.title = 'Move to Recycle Bin';
-  delBtn.appendChild(
-    createSvgIcon(
-      [
-        ['polyline', { points: '3 6 5 6 21 6' }],
-        ['path', { d: 'M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2' }],
-      ],
-      { size: 14 }
-    )
-  );
-  delBtn.addEventListener('click', (e) => {
-    e.stopPropagation();
-    openDeleteModal(item.id);
-  });
-
-  actions.appendChild(editBtn);
-  actions.appendChild(delBtn);
-  footer.appendChild(actions);
   card.appendChild(footer);
 
   return card;
@@ -13056,6 +13014,25 @@ function revokeGalleryBulkQueueUrls() {
   state.galleryBulkQueue = [];
 }
 
+function syncGallerySinglePreviewVisibility(hasPreview) {
+  const showPreview = Boolean(hasPreview);
+  if (dom.gallerySinglePreviewBox) dom.gallerySinglePreviewBox.hidden = !showPreview;
+  if (dom.gallerySingleEmptyState) dom.gallerySingleEmptyState.hidden = showPreview;
+  if (dom.gallerySingleDropzoneLabel) {
+    dom.gallerySingleDropzoneLabel.textContent = showPreview
+      ? 'Click, drop, or Ctrl+V to replace image'
+      : 'Click, drop, or Ctrl+V to select image';
+  }
+}
+
+function flashGalleryDropzonePasted(dropzoneEl) {
+  if (!dropzoneEl) return;
+  dropzoneEl.classList.add('is-pasted');
+  window.setTimeout(() => {
+    dropzoneEl.classList.remove('is-pasted');
+  }, 650);
+}
+
 function cleanupGalleryUploadModalState() {
   revokeGallerySingleAsset();
   revokeGalleryBulkQueueUrls();
@@ -13064,7 +13041,7 @@ function cleanupGalleryUploadModalState() {
   if (dom.gallerySingleFileInput) dom.gallerySingleFileInput.value = '';
   if (dom.galleryBulkFileInput) dom.galleryBulkFileInput.value = '';
   if (dom.gallerySinglePreviewImg) dom.gallerySinglePreviewImg.src = '';
-  if (dom.gallerySinglePreviewBox) dom.gallerySinglePreviewBox.hidden = true;
+  syncGallerySinglePreviewVisibility(false);
   if (dom.galleryBulkQueueList) {
     dom.galleryBulkQueueList.textContent = '';
     dom.galleryBulkQueueList.hidden = true;
@@ -13190,9 +13167,7 @@ function openGalleryUploadModal({ tab = 'single' } = {}) {
   if (dom.galleryUploadModalSubtitle) {
     dom.galleryUploadModalSubtitle.textContent = `Uploads into flat category folders under gallery/ and updates gallery/index.json in ${state.config.owner}/${state.config.repo}.`;
   }
-  if (dom.gallerySingleDropzoneLabel) {
-    dom.gallerySingleDropzoneLabel.textContent = 'Click, drag & drop, or press Ctrl+V to select an image';
-  }
+  syncGallerySinglePreviewVisibility(false);
   if (dom.gallerySubmitSingleLabel) dom.gallerySubmitSingleLabel.textContent = 'Upload & Push to GitHub';
   if (dom.gallerySubmitBulkLabel) dom.gallerySubmitBulkLabel.textContent = 'Upload All to GitHub';
   if (dom.gallerySubmitBulkBtn) dom.gallerySubmitBulkBtn.disabled = true;
@@ -13247,9 +13222,7 @@ async function openGalleryEditModal(itemId) {
   if (dom.galleryUploadModalSubtitle) {
     dom.galleryUploadModalSubtitle.textContent = `Editing "${item.filePath}" on branch "${state.config.branch}".`;
   }
-  if (dom.gallerySingleDropzoneLabel) {
-    dom.gallerySingleDropzoneLabel.textContent = 'Optional: click, drop, or press Ctrl+V to replace the image file';
-  }
+  syncGallerySinglePreviewVisibility(true);
   if (dom.gallerySubmitSingleLabel) dom.gallerySubmitSingleLabel.textContent = 'Save Changes to GitHub';
 
   const savedPrefs = state.imageCompressionPrefs || ImageCompressionEngine.loadPrefs();
@@ -13270,7 +13243,7 @@ async function openGalleryEditModal(itemId) {
 
   // Show current existing image preview cleanly
   if (dom.gallerySinglePreviewBox) {
-    dom.gallerySinglePreviewBox.hidden = false;
+    syncGallerySinglePreviewVisibility(true);
     if (dom.gallerySinglePreviewName) dom.gallerySinglePreviewName.textContent = item.fileName || item.title;
     if (dom.gallerySinglePreviewMeta) {
       const dims = item.width > 0 && item.height > 0 ? `${item.width}×${item.height}px` : '';
@@ -13341,7 +13314,7 @@ async function reprocessGallerySingleFile(requestedMode) {
   syncGallerySingleModeButtons({ processing: true });
 
   const seq = ++state.gallerySingleSeq;
-  if (dom.gallerySinglePreviewBox) dom.gallerySinglePreviewBox.hidden = false;
+  syncGallerySinglePreviewVisibility(true);
   if (dom.gallerySingleModeSwitcher) dom.gallerySingleModeSwitcher.hidden = false;
   if (dom.gallerySinglePreviewMeta) dom.gallerySinglePreviewMeta.textContent = 'Processing image...';
 
@@ -14292,8 +14265,10 @@ function handleGalleryUploadModalPaste(event) {
 
   event.preventDefault();
   if (state.galleryUploadTab === 'bulk') {
+    flashGalleryDropzonePasted(dom.galleryBulkDropzone);
     addFilesToGalleryBulkQueue(pastedImages, { source: 'paste' });
   } else {
+    flashGalleryDropzonePasted(dom.gallerySingleDropzone);
     handleGallerySingleFileSelected(pastedImages[0], { source: 'paste' });
   }
 }
@@ -15220,6 +15195,12 @@ function bindEvents() {
     });
   }
   if (dom.gallerySingleDropzone) {
+    dom.gallerySingleDropzone.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        dom.gallerySingleFileInput?.click();
+      }
+    });
     ['dragenter', 'dragover'].forEach((evt) => {
       dom.gallerySingleDropzone.addEventListener(evt, (e) => {
         e.preventDefault();
@@ -15237,6 +15218,33 @@ function bindEvents() {
       if (f) handleGallerySingleFileSelected(f, { source: 'drop' });
     });
   }
+  if (dom.gallerySingleEmptyState) {
+    dom.gallerySingleEmptyState.addEventListener('click', () => {
+      dom.gallerySingleFileInput?.click();
+    });
+    dom.gallerySingleEmptyState.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        dom.gallerySingleFileInput?.click();
+      }
+    });
+    ['dragenter', 'dragover'].forEach((evt) => {
+      dom.gallerySingleEmptyState.addEventListener(evt, (e) => {
+        e.preventDefault();
+        dom.gallerySingleEmptyState.classList.add('is-dragover');
+      });
+    });
+    ['dragleave', 'drop'].forEach((evt) => {
+      dom.gallerySingleEmptyState.addEventListener(evt, (e) => {
+        e.preventDefault();
+        dom.gallerySingleEmptyState.classList.remove('is-dragover');
+      });
+    });
+    dom.gallerySingleEmptyState.addEventListener('drop', (e) => {
+      const f = e.dataTransfer?.files?.[0];
+      if (f) handleGallerySingleFileSelected(f, { source: 'drop' });
+    });
+  }
   if (dom.galleryClearSingleFileBtn) {
     dom.galleryClearSingleFileBtn.addEventListener('click', () => {
       revokeGallerySingleAsset();
@@ -15245,8 +15253,35 @@ function bindEvents() {
       if (dom.gallerySingleFileInput) dom.gallerySingleFileInput.value = '';
       const editingId = dom.editingGalleryItemId?.value.trim() || '';
       if (!editingId) {
-        if (dom.gallerySinglePreviewBox) dom.gallerySinglePreviewBox.hidden = true;
         if (dom.gallerySinglePreviewImg) dom.gallerySinglePreviewImg.src = '';
+        syncGallerySinglePreviewVisibility(false);
+      } else {
+        const editingItem = findLoadedItemById(editingId);
+        if (editingItem) {
+          if (dom.gallerySinglePreviewName) dom.gallerySinglePreviewName.textContent = editingItem.fileName || editingItem.title;
+          if (dom.gallerySinglePreviewMeta) {
+            const dims = editingItem.width > 0 && editingItem.height > 0 ? `${editingItem.width}×${editingItem.height}px` : '';
+            dom.gallerySinglePreviewMeta.textContent = [
+              editingItem.format || '',
+              dims,
+              editingItem.sizeBytes ? formatFileSize(editingItem.sizeBytes) : '',
+              'Current image on GitHub',
+            ]
+              .filter(Boolean)
+              .join(' · ');
+          }
+          const cachedUrl = getCachedItemImageUrlSync(editingItem);
+          if (cachedUrl && dom.gallerySinglePreviewImg) {
+            dom.gallerySinglePreviewImg.src = cachedUrl;
+          } else {
+            resolveItemImageObjectUrl(editingItem).then((url) => {
+              if (url && dom.gallerySinglePreviewImg && dom.editingGalleryItemId?.value === editingItem.id && !state.gallerySingleAsset) {
+                dom.gallerySinglePreviewImg.src = url;
+              }
+            });
+          }
+        }
+        syncGallerySinglePreviewVisibility(true);
       }
       if (dom.gallerySingleLockedPill) dom.gallerySingleLockedPill.hidden = true;
       if (dom.gallerySingleModeSwitcher) dom.gallerySingleModeSwitcher.hidden = true;
@@ -15275,6 +15310,12 @@ function bindEvents() {
     });
   }
   if (dom.galleryBulkDropzone) {
+    dom.galleryBulkDropzone.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        dom.galleryBulkFileInput?.click();
+      }
+    });
     ['dragenter', 'dragover'].forEach((evt) => {
       dom.galleryBulkDropzone.addEventListener(evt, (e) => {
         e.preventDefault();

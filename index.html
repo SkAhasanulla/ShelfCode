@@ -2192,63 +2192,87 @@
         <form id="gallerySingleForm" class="modal-form gallery-split-form" novalidate>
           <input type="hidden" id="editingGalleryItemId" value="" />
           <div class="gallery-split-grid" id="gallerySinglePanel">
-            <!-- Left Column: Visual Upload, Live Preview & Compression Controls -->
+            <!-- Left Column: Top Scrollable Preview & Path + Pinned Bottom Compact Dropzone -->
             <div class="gallery-split-pane gallery-split-left gallery-single-left">
-              <div class="form-field">
-                <div class="form-label-row">
-                  <label for="gallerySingleFileInput" class="form-label">Image File <span class="req" id="galleryFileReqMark">*</span></label>
-                  <span class="field-hint-inline">Max 25 MB · <kbd>Ctrl+V</kbd></span>
+              <div class="gallery-left-scroll">
+                <!-- Centered Empty Preview State (visible when no image is selected yet) -->
+                <div
+                  id="gallerySingleEmptyState"
+                  class="gallery-single-empty-state"
+                  role="button"
+                  tabindex="0"
+                  aria-label="Select or drop an image to preview"
+                >
+                  <div class="gallery-single-empty-icon" aria-hidden="true">
+                    <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+                      <rect x="3" y="3" width="18" height="18" rx="2" ry="2"></rect>
+                      <circle cx="8.5" cy="8.5" r="1.5"></circle>
+                      <polyline points="21 15 16 10 5 21"></polyline>
+                    </svg>
+                  </div>
+                  <p class="gallery-single-empty-title">Image preview &amp; compression stats will appear here</p>
+                  <p class="gallery-single-empty-hint">Click or drop an image here, or use the upload bar below</p>
                 </div>
 
-                <div class="upload-dropzone gallery-dropzone gallery-dropzone-compact" id="gallerySingleDropzone">
-                  <input
-                    type="file"
-                    id="gallerySingleFileInput"
-                    class="upload-file-input"
-                    accept=".png,.jpg,.jpeg,.webp,.svg,.gif,.ico,image/png,image/jpeg,image/webp,image/svg+xml,image/gif,image/x-icon,image/vnd.microsoft.icon"
-                  />
-                  <div class="upload-dropzone-content">
-                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <!-- Spacious Checkerboard Preview Card + Mode Switcher -->
+                <div id="gallerySinglePreviewBox" class="gallery-upload-preview-card gallery-single-preview-card" hidden>
+                  <div class="gallery-upload-preview-thumb gallery-single-preview-stage bg-checker">
+                    <img id="gallerySinglePreviewImg" src="" alt="Selected gallery image preview" />
+                  </div>
+                  <div class="gallery-upload-preview-info">
+                    <div class="gallery-upload-preview-head">
+                      <span id="gallerySinglePreviewName" class="image-preview-name"></span>
+                      <button type="button" class="btn btn-ghost btn-xs" id="galleryClearSingleFileBtn">Clear</button>
+                    </div>
+                    <div id="gallerySinglePreviewMeta" class="gallery-upload-preview-meta tabular-nums"></div>
+
+                    <!-- Live Compression Mode Switcher (Standard | Smart | Original) -->
+                    <div id="gallerySingleModeSwitcher" class="image-mode-inline-switcher" hidden>
+                      <span class="image-mode-inline-label">Mode:</span>
+                      <div class="compression-segmented-control" role="group" aria-label="Compression mode for this upload">
+                        <button type="button" class="compression-segmented-btn" data-gallery-single-mode="standard" aria-pressed="false">Standard</button>
+                        <button type="button" class="compression-segmented-btn" data-gallery-single-mode="smart" aria-pressed="false">Smart</button>
+                        <button type="button" class="compression-segmented-btn" data-gallery-single-mode="original" aria-pressed="false">Original</button>
+                      </div>
+                      <!-- Format-Locked Badge (SVG, ICO, GIF, Animated WebP) -->
+                      <span id="gallerySingleLockedPill" class="image-mode-locked-pill" hidden>Preserved Original</span>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- Target Path Preview Pill -->
+                <div class="target-folder-bar gallery-target-path-box">
+                  <span class="target-folder-label">GitHub Path</span>
+                  <code id="galleryTargetPathPreview" class="target-folder-path">gallery/uncategorized/image.webp</code>
+                </div>
+              </div>
+
+              <!-- Pinned Bottom Compact Upload Bar -->
+              <div class="gallery-left-upload-bar">
+                <input
+                  type="file"
+                  id="gallerySingleFileInput"
+                  class="sr-only upload-file-input"
+                  accept=".png,.jpg,.jpeg,.webp,.svg,.gif,.ico,image/png,image/jpeg,image/webp,image/svg+xml,image/gif,image/x-icon,image/vnd.microsoft.icon"
+                />
+                <label
+                  for="gallerySingleFileInput"
+                  class="gallery-compact-dropzone"
+                  id="gallerySingleDropzone"
+                  tabindex="0"
+                >
+                  <span class="gallery-dropzone-badge" aria-hidden="true">
+                    <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                       <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
                       <polyline points="17 8 12 3 7 8"></polyline>
                       <line x1="12" y1="3" x2="12" y2="15"></line>
                     </svg>
-                    <span id="gallerySingleDropzoneLabel">Click, drag &amp; drop, or press Ctrl+V to select an image</span>
-                  </div>
-                </div>
-                <p class="field-help">Supports PNG, JPG, WEBP, SVG, GIF, and ICO.</p>
-              </div>
-
-              <!-- Spacious Checkerboard Preview Card + Mode Switcher -->
-              <div id="gallerySinglePreviewBox" class="gallery-upload-preview-card gallery-single-preview-card" hidden>
-                <div class="gallery-upload-preview-thumb gallery-single-preview-stage bg-checker">
-                  <img id="gallerySinglePreviewImg" src="" alt="Selected gallery image preview" />
-                </div>
-                <div class="gallery-upload-preview-info">
-                  <div class="gallery-upload-preview-head">
-                    <span id="gallerySinglePreviewName" class="image-preview-name"></span>
-                    <button type="button" class="btn btn-ghost btn-xs" id="galleryClearSingleFileBtn">Replace / Clear</button>
-                  </div>
-                  <div id="gallerySinglePreviewMeta" class="gallery-upload-preview-meta tabular-nums"></div>
-
-                  <!-- Live Compression Mode Switcher (Standard | Smart | Original) -->
-                  <div id="gallerySingleModeSwitcher" class="image-mode-inline-switcher" hidden>
-                    <span class="image-mode-inline-label">Mode:</span>
-                    <div class="compression-segmented-control" role="group" aria-label="Compression mode for this upload">
-                      <button type="button" class="compression-segmented-btn" data-gallery-single-mode="standard" aria-pressed="false">Standard</button>
-                      <button type="button" class="compression-segmented-btn" data-gallery-single-mode="smart" aria-pressed="false">Smart</button>
-                      <button type="button" class="compression-segmented-btn" data-gallery-single-mode="original" aria-pressed="false">Original</button>
-                    </div>
-                    <!-- Format-Locked Badge (SVG, ICO, GIF, Animated WebP) -->
-                    <span id="gallerySingleLockedPill" class="image-mode-locked-pill" hidden>Preserved Original</span>
-                  </div>
-                </div>
-              </div>
-
-              <!-- Target Path Preview Pill -->
-              <div class="target-folder-bar gallery-target-path-box">
-                <span class="target-folder-label">GitHub Path</span>
-                <code id="galleryTargetPathPreview" class="target-folder-path">gallery/uncategorized/image.webp</code>
+                  </span>
+                  <span class="gallery-dropzone-text">
+                    <span id="gallerySingleDropzoneLabel" class="gallery-dropzone-primary">Click, drop, or Ctrl+V to select image</span>
+                    <span class="gallery-dropzone-secondary">PNG, JPG, WEBP, SVG, GIF, ICO · Max 25 MB</span>
+                  </span>
+                </label>
               </div>
             </div>
 
@@ -2337,87 +2361,93 @@
         <!-- TAB 2: Bulk Multi-File Upload Form (2-Column Split) -->
         <form id="galleryBulkForm" class="modal-form gallery-split-form" hidden novalidate>
           <div class="gallery-split-grid" id="galleryBulkPanel">
-            <!-- Left Column: Upload Controls & Shared Metadata -->
+            <!-- Left Column: Top Scrollable Shared Settings + Pinned Bottom Compact Dropzone -->
             <div class="gallery-split-pane gallery-split-left gallery-bulk-controls-pane">
-              <!-- Multi-File Dropzone -->
-              <div class="form-field">
-                <div class="form-label-row">
-                  <label for="galleryBulkFileInput" class="form-label">Add Multiple Images</label>
-                  <span class="field-hint-inline">Max 25 MB/file · <kbd>Ctrl+V</kbd></span>
+              <div class="gallery-left-scroll">
+                <!-- Shared Category -->
+                <div class="form-field">
+                  <label for="galleryBulkCategorySelect" class="form-label">Shared Category</label>
+                  <select id="galleryBulkCategorySelect" class="select-input select-input-form"></select>
+                  <div id="galleryBulkCustomCategoryBox" class="custom-category-box" hidden>
+                    <input
+                      type="text"
+                      id="galleryBulkCustomCategoryInput"
+                      class="text-input"
+                      placeholder="New category name..."
+                      autocomplete="off"
+                    />
+                    <button type="button" class="btn btn-primary btn-sm" id="galleryBulkAddCustomCategoryBtn">Add</button>
+                    <button type="button" class="btn btn-ghost btn-sm" id="galleryBulkCancelCustomCategoryBtn">Cancel</button>
+                  </div>
                 </div>
-                <div class="upload-dropzone gallery-dropzone gallery-dropzone-compact" id="galleryBulkDropzone">
-                  <input
-                    type="file"
-                    id="galleryBulkFileInput"
-                    class="upload-file-input"
-                    multiple
-                    accept=".png,.jpg,.jpeg,.webp,.svg,.gif,.ico,image/png,image/jpeg,image/webp,image/svg+xml,image/gif,image/x-icon,image/vnd.microsoft.icon"
-                  />
-                  <div class="upload-dropzone-content">
-                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+
+                <!-- Batch Compression Mode -->
+                <div class="form-field">
+                  <label class="form-label">Batch Compression Mode</label>
+                  <div class="segmented-control gallery-bulk-mode-group" id="galleryBulkModeGroup" role="group" aria-label="Batch compression mode">
+                    <button type="button" class="segmented-btn is-active" data-gallery-bulk-mode="standard" aria-pressed="true">Standard</button>
+                    <button type="button" class="segmented-btn" data-gallery-bulk-mode="smart" aria-pressed="false">Smart</button>
+                    <button type="button" class="segmented-btn" data-gallery-bulk-mode="original" aria-pressed="false">Original</button>
+                  </div>
+                  <p class="field-help">SVG, ICO, GIF &amp; animated WebP always preserve their original file.</p>
+                </div>
+
+                <!-- Shared Tags Combobox -->
+                <div class="form-field">
+                  <label for="galleryBulkTagsInput" class="form-label">Shared Tags <span class="optional-tag">(Applied to all queued images)</span></label>
+                  <div class="tag-combobox" id="galleryBulkTagCombobox">
+                    <div class="tag-combobox-control" id="galleryBulkTagComboboxControl">
+                      <div class="tag-chips-list" id="galleryBulkTagChipsList"></div>
+                      <input
+                        type="text"
+                        id="galleryBulkTagsInput"
+                        name="shelfcode_gallery_bulk_tags_x9"
+                        class="tag-combobox-input"
+                        placeholder="Add shared tags (Enter or comma)..."
+                        autocomplete="off"
+                        autocorrect="off"
+                        autocapitalize="off"
+                        spellcheck="false"
+                        role="combobox"
+                        aria-autocomplete="list"
+                        aria-expanded="false"
+                        aria-controls="galleryBulkTagComboboxMenu"
+                        aria-haspopup="listbox"
+                      />
+                    </div>
+                    <div class="tag-combobox-menu" id="galleryBulkTagComboboxMenu" role="listbox" hidden></div>
+                  </div>
+                  <p class="field-help">Press <kbd>Enter</kbd> or <kbd>,</kbd> to apply shared tags to every queued image.</p>
+                </div>
+              </div>
+
+              <!-- Pinned Bottom Compact Multi-File Upload Bar -->
+              <div class="gallery-left-upload-bar">
+                <input
+                  type="file"
+                  id="galleryBulkFileInput"
+                  class="sr-only upload-file-input"
+                  multiple
+                  accept=".png,.jpg,.jpeg,.webp,.svg,.gif,.ico,image/png,image/jpeg,image/webp,image/svg+xml,image/gif,image/x-icon,image/vnd.microsoft.icon"
+                />
+                <label
+                  for="galleryBulkFileInput"
+                  class="gallery-compact-dropzone"
+                  id="galleryBulkDropzone"
+                  tabindex="0"
+                >
+                  <span class="gallery-dropzone-badge" aria-hidden="true">
+                    <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                       <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
                       <polyline points="17 8 12 3 7 8"></polyline>
                       <line x1="12" y1="3" x2="12" y2="15"></line>
                     </svg>
-                    <span id="galleryBulkDropzoneLabel">Click, drag &amp; drop multiple images, or press Ctrl+V repeatedly to append screenshots</span>
-                  </div>
-                </div>
-              </div>
-
-              <!-- Shared Category -->
-              <div class="form-field">
-                <label for="galleryBulkCategorySelect" class="form-label">Shared Category</label>
-                <select id="galleryBulkCategorySelect" class="select-input select-input-form"></select>
-                <div id="galleryBulkCustomCategoryBox" class="custom-category-box" hidden>
-                  <input
-                    type="text"
-                    id="galleryBulkCustomCategoryInput"
-                    class="text-input"
-                    placeholder="New category name..."
-                    autocomplete="off"
-                  />
-                  <button type="button" class="btn btn-primary btn-sm" id="galleryBulkAddCustomCategoryBtn">Add</button>
-                  <button type="button" class="btn btn-ghost btn-sm" id="galleryBulkCancelCustomCategoryBtn">Cancel</button>
-                </div>
-              </div>
-
-              <!-- Batch Compression Mode -->
-              <div class="form-field">
-                <label class="form-label">Batch Compression Mode</label>
-                <div class="segmented-control gallery-bulk-mode-group" id="galleryBulkModeGroup" role="group" aria-label="Batch compression mode">
-                  <button type="button" class="segmented-btn is-active" data-gallery-bulk-mode="standard" aria-pressed="true">Standard</button>
-                  <button type="button" class="segmented-btn" data-gallery-bulk-mode="smart" aria-pressed="false">Smart</button>
-                  <button type="button" class="segmented-btn" data-gallery-bulk-mode="original" aria-pressed="false">Original</button>
-                </div>
-                <p class="field-help">SVG, ICO, GIF &amp; animated WebP always preserve their original file.</p>
-              </div>
-
-              <!-- Shared Tags Combobox -->
-              <div class="form-field">
-                <label for="galleryBulkTagsInput" class="form-label">Shared Tags <span class="optional-tag">(Applied to all queued images)</span></label>
-                <div class="tag-combobox" id="galleryBulkTagCombobox">
-                  <div class="tag-combobox-control" id="galleryBulkTagComboboxControl">
-                    <div class="tag-chips-list" id="galleryBulkTagChipsList"></div>
-                    <input
-                      type="text"
-                      id="galleryBulkTagsInput"
-                      name="shelfcode_gallery_bulk_tags_x9"
-                      class="tag-combobox-input"
-                      placeholder="Add shared tags (Enter or comma)..."
-                      autocomplete="off"
-                      autocorrect="off"
-                      autocapitalize="off"
-                      spellcheck="false"
-                      role="combobox"
-                      aria-autocomplete="list"
-                      aria-expanded="false"
-                      aria-controls="galleryBulkTagComboboxMenu"
-                      aria-haspopup="listbox"
-                    />
-                  </div>
-                  <div class="tag-combobox-menu" id="galleryBulkTagComboboxMenu" role="listbox" hidden></div>
-                </div>
-                <p class="field-help">Press <kbd>Enter</kbd> or <kbd>,</kbd> to apply shared tags to every queued image.</p>
+                  </span>
+                  <span class="gallery-dropzone-text">
+                    <span id="galleryBulkDropzoneLabel" class="gallery-dropzone-primary">Click, drop, or Ctrl+V to add images</span>
+                    <span class="gallery-dropzone-secondary">PNG, JPG, WEBP, SVG, GIF, ICO · Max 25 MB</span>
+                  </span>
+                </label>
               </div>
             </div>
 
@@ -2518,8 +2548,20 @@
               <span id="inspectorFullscreenLabel">Fullscreen</span>
             </button>
 
-            <button type="button" class="btn btn-secondary btn-sm" id="inspectorEditBtn">Edit</button>
-            <button type="button" class="btn btn-danger-ghost btn-sm" id="inspectorDeleteBtn">Delete</button>
+            <button type="button" class="btn btn-secondary btn-sm" id="inspectorEditBtn">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M12 20h9"></path>
+                <path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"></path>
+              </svg>
+              <span>Edit</span>
+            </button>
+            <button type="button" class="btn btn-danger-ghost btn-sm" id="inspectorDeleteBtn">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polyline points="3 6 5 6 21 6"></polyline>
+                <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
+              </svg>
+              <span>Delete</span>
+            </button>
 
             <!-- Read-Only Recycle Bin Actions -->
             <button type="button" class="btn btn-primary btn-sm" id="inspectorRestoreBtn" hidden>Restore</button>
